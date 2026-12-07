@@ -16,7 +16,6 @@ use function fwrite;
 use function get_resource_type;
 use function is_resource;
 use function sprintf;
-use function stream_get_meta_data;
 
 use function is_string;
 
@@ -29,7 +28,8 @@ use const LOCK_UN;
 final class StreamTarget extends Target
 {
     /**
-     * @param resource|string $stream A string stream identifier or a stream resource.
+     * @param resource|string $stream A string stream identifier or a stream resource. The identifier is reopened
+     * on every export, while the resource is left open and is reused for every export.
      * @param string[] $levels The {@see LogLevel log message levels} that this target is interested in.
      * @param string[] $categories The log message categories that this target is interested in.
      * @param string[] $exceptCategories The log message categories that this target is NOT interested in.
@@ -58,18 +58,20 @@ final class StreamTarget extends Target
         $stream = $this->createStream();
         flock($stream, LOCK_EX);
 
-        if (fwrite($stream, $this->formatMessages("\n")) === false) {
+        try {
+            if (fwrite($stream, $this->formatMessages("\n")) === false) {
+                throw new RuntimeException(sprintf(
+                    'Unable to export the log because of an error writing to the stream: %s',
+                    error_get_last()['message'] ?? '',
+                ));
+            }
+        } finally {
             flock($stream, LOCK_UN);
-            fclose($stream);
-            throw new RuntimeException(sprintf(
-                'Unable to export the log because of an error writing to the stream: %s',
-                error_get_last()['message'] ?? '',
-            ));
+            // Close only the stream opened by the target itself.
+            if (is_string($this->stream)) {
+                fclose($stream);
+            }
         }
-
-        $this->stream = stream_get_meta_data($stream)['uri'];
-        flock($stream, LOCK_UN);
-        fclose($stream);
     }
 
     /**

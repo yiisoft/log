@@ -3,6 +3,9 @@
 ## 2.2.2 under development
 
 - Enh #146: Move `Target` configuration to constructor parameters and deprecate the corresponding setters (@WarLikeLaux)
+- Bug #158: `StreamTarget` now writes to a stream resource passed to it on every export and does not close it and
+  replace it with its URI, which failed for streams without a URI (e.g. sockets) and for streams that cannot be
+  reopened by URI, such as `php://memory` (@vjik)
 
 ## 2.2.1 March 22, 2026
 

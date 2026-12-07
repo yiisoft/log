@@ -13,6 +13,18 @@ use Yiisoft\Log\StreamTarget;
 
 use function fclose;
 use function fopen;
+use function fread;
+use function is_resource;
+use function rewind;
+use function stream_get_contents;
+use function stream_get_meta_data;
+use function stream_socket_pair;
+
+use const PHP_OS_FAMILY;
+use const STREAM_IPPROTO_IP;
+use const STREAM_PF_INET;
+use const STREAM_PF_UNIX;
+use const STREAM_SOCK_STREAM;
 
 final class StreamTargetTest extends TestCase
 {
@@ -30,6 +42,27 @@ final class StreamTargetTest extends TestCase
         $this->expectOutputString("[info] message-1\n[debug] message-2\n[error] message-3\n");
     }
 
+    public function testExportWithStreamWithoutUri(): void
+    {
+        // `stream_socket_pair()` supports only `STREAM_PF_INET` on Windows and only `STREAM_PF_UNIX` on other platforms.
+        $domain = PHP_OS_FAMILY === 'Windows' ? STREAM_PF_INET : STREAM_PF_UNIX;
+        [$stream, $peer] = stream_socket_pair($domain, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertArrayNotHasKey('uri', stream_get_meta_data($stream));
+        $target = new StreamTarget($stream);
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
+
+        $this->assertSame("[info] message-1\n[debug] message-2\n[error] message-3\n", fread($peer, 1024));
+    }
+
     public function testExportWithReopenedStream(): void
     {
         $target = $this->createStreamTarget(fopen('php://output', 'w'));
@@ -39,6 +72,37 @@ final class StreamTargetTest extends TestCase
         $this->exportStreamTarget($target);
 
         $this->expectOutputString($expected . $expected);
+    }
+
+    public static function dataStreamResourceThatCannotBeReopened(): array
+    {
+        return [
+            'memory' => ['php://memory'],
+            'temp' => ['php://temp'],
+        ];
+    }
+
+    /**
+     * @dataProvider dataStreamResourceThatCannotBeReopened
+     */
+    public function testExportWithStreamResourceThatCannotBeReopened(string $uri): void
+    {
+        $stream = fopen($uri, 'w+');
+        $target = new StreamTarget($stream);
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $messages = [
+            new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+            new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+            new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+        ];
+        $expected = "[info] message-1\n[debug] message-2\n[error] message-3\n";
+
+        $target->collect($messages, true);
+        $target->collect($messages, true);
+
+        $this->assertTrue(is_resource($stream), 'The target must not close the stream resource it was given.');
+        rewind($stream);
+        $this->assertSame($expected . $expected, stream_get_contents($stream));
     }
 
     public function testExportThrowExceptionForStreamCannotBeOpened(): void

@@ -16,6 +16,7 @@ use function fwrite;
 use function get_resource_type;
 use function is_resource;
 use function sprintf;
+use function substr;
 
 use function is_string;
 
@@ -59,11 +60,17 @@ final class StreamTarget extends Target
         flock($stream, LOCK_EX);
 
         try {
-            if (fwrite($stream, $this->formatMessages("\n")) === false) {
-                throw new RuntimeException(sprintf(
-                    'Unable to export the log because of an error writing to the stream: %s',
-                    error_get_last()['message'] ?? '',
-                ));
+            $remaining = $this->formatMessages("\n");
+            while ($remaining !== '') {
+                $written = fwrite($stream, $remaining);
+                if ($written === false || $written === 0) {
+                    throw new RuntimeException(sprintf(
+                        'Unable to export the log because of an error writing to the stream: %s',
+                        error_get_last()['message'] ?? '',
+                    ));
+                }
+
+                $remaining = substr($remaining, $written);
             }
         } finally {
             flock($stream, LOCK_UN);

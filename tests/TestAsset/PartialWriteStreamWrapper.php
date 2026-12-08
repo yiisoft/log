@@ -1,0 +1,109 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Yiisoft\Log\Tests\TestAsset;
+
+use function fopen;
+use function in_array;
+use function min;
+use function stream_context_create;
+use function stream_context_get_options;
+use function stream_get_wrappers;
+use function stream_wrapper_register;
+use function strlen;
+use function substr;
+
+use const PHP_INT_MAX;
+
+/**
+ * Emulates a stream that accepts only a part of the data passed to a single `fwrite()` call, so that `fwrite()`
+ * returns a short count instead of the number of bytes in the whole payload.
+ *
+ * The stream accepts at most the given number of bytes per `fwrite()` call and stops accepting data when the
+ * given total capacity is exhausted. The accepted data is accumulated in {@see PartialWriteStreamWrapper::$written}
+ * of the {@see PartialWriteStreamWrapper::$lastOpened} wrapper instance.
+ */
+final class PartialWriteStreamWrapper
+{
+    public const SCHEME = 'partial-write';
+
+    /**
+     * @var resource|null The stream context. Assigned by PHP before the stream is opened.
+     */
+    public $context;
+
+    /**
+     * @var self|null The wrapper instance of the most recently opened stream.
+     */
+    public static ?self $lastOpened = null;
+
+    /**
+     * @var string The data accepted by the stream.
+     */
+    public string $written = '';
+
+    private int $maxBytesPerWrite = PHP_INT_MAX;
+    private int $remainingCapacity = PHP_INT_MAX;
+    private bool $lastWriteWasShort = false;
+
+    /**
+     * @param int $maxBytesPerWrite The maximum number of bytes the stream accepts per `fwrite()` call.
+     * @param int $capacity The total number of bytes the stream accepts before failing all writes.
+     *
+     * @return resource The opened stream.
+     */
+    public static function open(int $maxBytesPerWrite, int $capacity = PHP_INT_MAX)
+    {
+        if (!in_array(self::SCHEME, stream_get_wrappers(), true)) {
+            stream_wrapper_register(self::SCHEME, self::class);
+        }
+
+        self::$lastOpened = null;
+
+        return fopen(self::SCHEME . '://stream', 'wb', false, stream_context_create([
+            self::SCHEME => ['maxBytesPerWrite' => $maxBytesPerWrite, 'capacity' => $capacity],
+        ]));
+    }
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
+    {
+        /** @var array{maxBytesPerWrite?: int, capacity?: int} $config */
+        $config = stream_context_get_options($this->context)[self::SCHEME] ?? [];
+        $this->maxBytesPerWrite = $config['maxBytesPerWrite'] ?? PHP_INT_MAX;
+        $this->remainingCapacity = $config['capacity'] ?? PHP_INT_MAX;
+        self::$lastOpened = $this;
+
+        return true;
+    }
+
+    /**
+     * @return int The number of accepted bytes, or `0` when the data is not accepted, as a non-blocking socket reports.
+     */
+    public function stream_write(string $data): int
+    {
+        if ($this->lastWriteWasShort) {
+            // PHP repeats the write of the remaining data within the same `fwrite()` call after a short write.
+            $this->lastWriteWasShort = false;
+            return 0;
+        }
+
+        if ($this->remainingCapacity === 0) {
+            return 0;
+        }
+
+        $accepted = substr($data, 0, min($this->maxBytesPerWrite, $this->remainingCapacity));
+        $this->written .= $accepted;
+        $this->remainingCapacity -= strlen($accepted);
+        $this->lastWriteWasShort = strlen($accepted) < strlen($data);
+
+        return strlen($accepted);
+    }
+
+    public function stream_lock(int $operation): bool
+    {
+        return true;
+    }
+
+    public function stream_close(): void {}
+}

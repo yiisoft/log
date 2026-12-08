@@ -10,6 +10,7 @@ use Psr\Log\LogLevel;
 use RuntimeException;
 use Yiisoft\Log\Message;
 use Yiisoft\Log\StreamTarget;
+use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
 
 use function fclose;
 use function fopen;
@@ -141,6 +142,43 @@ final class StreamTargetTest extends TestCase
         $target = $this->createStreamTarget($stream);
         $this->expectException(RuntimeException::class);
         $this->exportStreamTarget($target);
+    }
+
+    public function testExportWithStreamAcceptingPartOfTheDataPerWrite(): void
+    {
+        $target = new StreamTarget(PartialWriteStreamWrapper::open(maxBytesPerWrite: 10));
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
+
+        $this->assertSame(
+            "[info] message-1\n[debug] message-2\n[error] message-3\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+        );
+    }
+
+    public function testExportThrowExceptionWhenStreamStopsAcceptingData(): void
+    {
+        $target = new StreamTarget(PartialWriteStreamWrapper::open(maxBytesPerWrite: 10, capacity: 10));
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Unable to export the log because of an error writing to the stream');
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
     }
 
     public function testSetLevelsViaConstructor(): void

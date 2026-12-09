@@ -30,7 +30,8 @@ final class StreamTarget extends Target
 {
     /**
      * @param resource|string $stream A string stream identifier or a stream resource. The identifier is reopened
-     * on every export, while the resource is left open and is reused for every export.
+     * on every export, while the resource is left open and is reused for every export. A resource shared between
+     * processes must have a single writer.
      * @param string[] $levels The {@see LogLevel log message levels} that this target is interested in.
      * @param string[] $categories The log message categories that this target is interested in.
      * @param string[] $exceptCategories The log message categories that this target is NOT interested in.

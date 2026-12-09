@@ -52,17 +52,18 @@ final class StreamTargetTest extends TestCase
         $this->assertArrayNotHasKey('uri', stream_get_meta_data($stream));
         $target = new StreamTarget($stream);
         $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $messages = [
+            new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+            new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+            new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+        ];
 
-        $target->collect(
-            [
-                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
-                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
-                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
-            ],
-            true,
-        );
+        $target->collect($messages, true);
+        $this->assertIsResource($stream, 'The target must not close the stream resource it was given.');
+        $target->collect($messages, true);
 
-        $this->assertSame("[info] message-1\n[debug] message-2\n[error] message-3\n", fread($peer, 1024));
+        $expected = "[info] message-1\n[debug] message-2\n[error] message-3\n";
+        $this->assertSame($expected . $expected, fread($peer, 1024));
     }
 
     public function testExportToStreamWrapperWithoutLock(): void

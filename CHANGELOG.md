@@ -9,6 +9,7 @@
 - Bug #158: `StreamTarget` now writes the remaining part of the log when the stream accepts only a part of it in a
   single write, and throws an exception when the write cannot be completed, instead of silently dropping the rest
   (@vjik)
+- Bug #158: `StreamTarget` no longer emits a PHP warning when the stream does not support locking (@vjik)
 
 ## 2.2.1 March 22, 2026
 

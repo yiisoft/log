@@ -57,7 +57,10 @@ final class StreamTarget extends Target
     protected function export(): void
     {
         $stream = $this->createStream();
-        flock($stream, LOCK_EX);
+
+        // Locking is best-effort: `flock()` returns `false` for streams that do not support locking and emits
+        // a warning for user-space stream wrappers without `stream_lock()`, so the warning is suppressed.
+        @flock($stream, LOCK_EX);
 
         try {
             $remaining = $this->formatMessages("\n");
@@ -73,7 +76,8 @@ final class StreamTarget extends Target
                 $remaining = substr($remaining, $written);
             }
         } finally {
-            flock($stream, LOCK_UN);
+            @flock($stream, LOCK_UN);
+
             // Close only the stream opened by the target itself.
             if (is_string($this->stream)) {
                 fclose($stream);

@@ -11,6 +11,7 @@ use RuntimeException;
 use Yiisoft\Log\Message;
 use Yiisoft\Log\StreamTarget;
 use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
+use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 
 use function fclose;
 use function fopen;
@@ -62,6 +63,26 @@ final class StreamTargetTest extends TestCase
         );
 
         $this->assertSame("[info] message-1\n[debug] message-2\n[error] message-3\n", fread($peer, 1024));
+    }
+
+    public function testExportToStreamWrapperWithoutLock(): void
+    {
+        $target = new StreamTarget(StreamWrapperWithoutLock::open());
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
+
+        $this->assertSame(
+            "[info] message-1\n[debug] message-2\n[error] message-3\n",
+            StreamWrapperWithoutLock::$lastOpened->written,
+        );
     }
 
     public function testExportWithReopenedStream(): void

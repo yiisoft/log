@@ -91,7 +91,8 @@ final class StreamTarget extends Target
             $this->clearExportedMessages();
             if (!fflush($stream)) {
                 // Reading metadata can warn when a write-only wrapper omits stream_eof().
-                $wrapper = @stream_get_meta_data($stream)['wrapper_data'] ?? null;
+                $metadata = @stream_get_meta_data($stream);
+                $wrapper = $metadata['wrapper_data'] ?? null;
                 // PHP also returns false for user-space wrappers that omit the optional stream_flush() method.
                 if (!is_object($wrapper) || is_callable([$wrapper, 'stream_flush'])) {
                     throw new RuntimeException('Unable to flush the log stream.');

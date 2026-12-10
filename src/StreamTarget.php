@@ -10,12 +10,14 @@ use Psr\Log\LogLevel;
 
 use function error_get_last;
 use function fclose;
+use function fflush;
 use function flock;
 use function fopen;
 use function fwrite;
 use function get_resource_type;
 use function is_resource;
 use function sprintf;
+use function strlen;
 use function substr;
 
 use function is_string;
@@ -64,18 +66,26 @@ final class StreamTarget extends Target
         @flock($stream, LOCK_EX);
 
         try {
-            $remaining = $this->formatMessages("\n");
-            while ($remaining !== '') {
-                $written = fwrite($stream, $remaining);
-                if ($written === false || $written === 0) {
+            $payload = $this->formatMessages("\n");
+            $length = strlen($payload);
+            $offset = 0;
+            while ($offset < $length) {
+                $written = fwrite($stream, $offset === 0 ? $payload : substr($payload, $offset, 8192));
+                if ($written === 0) {
+                    throw new RuntimeException('Unable to export the log because the stream accepted zero bytes.');
+                }
+                if ($written === false) {
                     throw new RuntimeException(sprintf(
                         'Unable to export the log because of an error writing to the stream: %s',
                         error_get_last()['message'] ?? '',
                     ));
                 }
 
-                $remaining = substr($remaining, $written);
+                $offset += $written;
             }
+
+            // A user-space wrapper without stream_flush() returns false even when its writes are unbuffered.
+            fflush($stream);
         } finally {
             @flock($stream, LOCK_UN);
 

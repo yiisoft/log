@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Yiisoft\Log\Tests;
 
+use Closure;
 use PHPUnit\Framework\TestCase;
 use InvalidArgumentException;
 use Psr\Log\LogLevel;
@@ -27,6 +28,7 @@ use function stream_get_meta_data;
 use function stream_socket_pair;
 use function tmpfile;
 
+use const PHP_INT_MAX;
 use const PHP_OS_FAMILY;
 use const STREAM_FILTER_WRITE;
 use const STREAM_IPPROTO_IP;
@@ -82,7 +84,7 @@ final class StreamTargetTest extends TestCase
         }
 
         $stream = tmpfile();
-        stream_filter_append($stream, 'zlib.deflate', STREAM_FILTER_WRITE);
+        stream_filter_append($stream, 'zlib.deflate', STREAM_FILTER_WRITE, ['window' => -15]);
         $target = $this->createStreamTarget($stream);
         $this->exportStreamTarget($target);
 
@@ -92,6 +94,42 @@ final class StreamTargetTest extends TestCase
             inflate_add(inflate_init(ZLIB_ENCODING_RAW), $data),
         );
         fclose($stream);
+    }
+
+    public static function flushFailures(): array
+    {
+        return [
+            'false' => [static fn(): bool => false, 'Unable to flush the log stream.'],
+            'exception' => [static fn(): bool => throw new RuntimeException('Flush failed.'), 'Flush failed.'],
+        ];
+    }
+
+    /**
+     * @dataProvider flushFailures
+     */
+    public function testFailedFlushReportsErrorAndDoesNotReplayAcceptedMessages(Closure $onFlush, string $error): void
+    {
+        $stream = PartialWriteStreamWrapper::open(PHP_INT_MAX);
+        $wrapper = PartialWriteStreamWrapper::$lastOpened;
+        $wrapper->onFlush = $onFlush;
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+            exportInterval: 1,
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], false);
+            self::fail('Expected the flush to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame($error, $exception->getMessage());
+        } finally {
+            $wrapper->onFlush = null;
+        }
+
+        $target->collect([], true);
+        $target->collect([new Message(LogLevel::INFO, 'second')], false);
+        self::assertSame("first\nsecond\n", $wrapper->written);
     }
 
     public function testExportToStreamWrapperWithoutLock(): void

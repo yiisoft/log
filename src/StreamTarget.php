@@ -15,8 +15,11 @@ use function flock;
 use function fopen;
 use function fwrite;
 use function get_resource_type;
+use function is_callable;
+use function is_object;
 use function is_resource;
 use function sprintf;
+use function stream_get_meta_data;
 use function strlen;
 use function substr;
 
@@ -84,8 +87,16 @@ final class StreamTarget extends Target
                 $offset += $written;
             }
 
-            // A user-space wrapper without stream_flush() returns false even when its writes are unbuffered.
-            fflush($stream);
+            // The stream accepted the full batch. A flush failure leaves delivery uncertain.
+            $this->clearExportedMessages();
+            if (!fflush($stream)) {
+                // Reading metadata can warn when a write-only wrapper omits stream_eof().
+                $wrapper = @stream_get_meta_data($stream)['wrapper_data'] ?? null;
+                // PHP also returns false for user-space wrappers that omit the optional stream_flush() method.
+                if (!is_object($wrapper) || is_callable([$wrapper, 'stream_flush'])) {
+                    throw new RuntimeException('Unable to flush the log stream.');
+                }
+            }
         } finally {
             @flock($stream, LOCK_UN);
 

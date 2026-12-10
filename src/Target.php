@@ -118,9 +118,12 @@ abstract class Target
             // set exportInterval to 0 to avoid triggering export again while exporting
             $oldExportInterval = $this->exportInterval;
             $this->exportInterval = 0;
-            $this->export();
-            $this->exportInterval = $oldExportInterval;
-            $this->messages = [];
+            try {
+                $this->export();
+                $this->messages = [];
+            } finally {
+                $this->exportInterval = $oldExportInterval;
+            }
         }
     }
 
@@ -354,6 +357,14 @@ abstract class Target
     protected function getMessages(): array
     {
         return $this->messages;
+    }
+
+    /**
+     * Releases messages already accepted by the destination so a later collection cannot replay them.
+     */
+    protected function clearExportedMessages(): void
+    {
+        $this->messages = [];
     }
 
     /**

@@ -20,9 +20,6 @@ composer.lock
 phpunit.phar
 # local phpunit config
 /phpunit.xml
-# local phpunit cache
-.phpunit.result.cache
 
 # PHP CS Fixer
-/.php-cs-fixer.cache
 /.php-cs-fixer.php

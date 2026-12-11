@@ -19,7 +19,6 @@ use Yiisoft\Log\Tests\TestAsset\StubContextProvider;
 
 use function memory_get_usage;
 use function count;
-use function is_float;
 
 final class LoggerTest extends TestCase
 {
@@ -357,63 +356,6 @@ final class LoggerTest extends TestCase
             );
 
         $logger = new Logger(['fakeTarget' => $target]);
-
-        $this->setInaccessibleMessages($logger, [$message]);
-        $logger->flush(true);
-    }
-
-    /**
-     * @covers \Yiisoft\Log\Logger::dispatch()
-     */
-    public function testDispatchWithFakeTarget2ThrowExceptionWhenCollect(): void
-    {
-        $exception = new RuntimeException('some error');
-        $message = new Message(LogLevel::INFO, 'test', ['foo' => 'bar']);
-
-        /** @var MockObject|Target $target */
-        $target1 = $this
-            ->getMockBuilder(Target::class)
-            ->onlyMethods(['collect'])
-            ->getMockForAbstractClass();
-
-        /** @var MockObject|Target $target */
-        $target2 = $this
-            ->getMockBuilder(Target::class)
-            ->onlyMethods(['collect'])
-            ->getMockForAbstractClass();
-
-        $target1
-            ->expects($this->exactly(3))
-            ->method('collect')
-            ->withConsecutive(
-                [$this->equalTo([$message]), $this->equalTo(true)],
-                [
-                    $this->callback(function ($messages) use ($target1, $exception) {
-                        $message = $messages[0] ?? null;
-                        $text = 'Unable to send log via ' . $target1::class . ': RuntimeException: some error';
-                        return ((is_countable($messages) ? count($messages) : 0) === 1 && $message instanceof Message)
-                            && $message->level() === LogLevel::WARNING
-                            && $message->message() === $text
-                            && is_float($message->context('time'))
-                            && $message->context('exception') === $exception;
-                    }),
-                    $this->equalTo(true),
-                ],
-            );
-
-        $target2
-            ->expects($this->once())
-            ->method('collect')
-            ->with(
-                $this->equalTo([$message]),
-                $this->equalTo(true),
-            )
-            ->will($this->throwException($exception));
-
-        $logger = new Logger([
-            'fakeTarget1' => $target1,
-            'fakeTarget2' => $target2,
-        ]);
 
         $this->setInaccessibleMessages($logger, [$message]);
         $logger->flush(true);

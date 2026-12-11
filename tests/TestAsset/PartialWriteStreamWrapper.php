@@ -100,6 +100,11 @@ final class PartialWriteStreamWrapper
         return strlen($accepted);
     }
 
+    public function stream_flush(): void
+    {
+        // The wrapper writes immediately and has nothing to flush.
+    }
+
     public function stream_lock(int $operation): bool
     {
         return true;

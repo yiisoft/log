@@ -10,6 +10,9 @@
   single write, and throws an exception when the write cannot be completed, instead of silently dropping the rest
   (@vjik)
 - Bug #158: `StreamTarget` no longer emits a PHP warning when the stream does not support locking (@vjik)
+- Bug #158: Restore the configured export interval after a target throws during export (@samdark)
+- Enh #158: `StreamTarget` flushes the stream after every export while still holding the lock, so that output
+  buffered by a write filter or a buffering stream wrapper becomes visible immediately (@samdark)
 
 ## 2.2.1 March 22, 2026
 

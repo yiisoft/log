@@ -15,18 +15,24 @@ use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 
 use function fclose;
 use function fopen;
-use function fread;
+use function file_get_contents;
+use function inflate_add;
+use function inflate_init;
 use function is_resource;
 use function rewind;
+use function stream_filter_append;
 use function stream_get_contents;
 use function stream_get_meta_data;
 use function stream_socket_pair;
+use function tmpfile;
 
 use const PHP_OS_FAMILY;
+use const STREAM_FILTER_WRITE;
 use const STREAM_IPPROTO_IP;
 use const STREAM_PF_INET;
 use const STREAM_PF_UNIX;
 use const STREAM_SOCK_STREAM;
+use const ZLIB_ENCODING_RAW;
 
 final class StreamTargetTest extends TestCase
 {
@@ -63,7 +69,47 @@ final class StreamTargetTest extends TestCase
         $target->collect($messages, true);
 
         $expected = "[info] message-1\n[debug] message-2\n[error] message-3\n";
-        $this->assertSame($expected . $expected, fread($peer, 1024));
+        fclose($stream);
+        $this->assertSame($expected . $expected, stream_get_contents($peer));
+        fclose($peer);
+    }
+
+    public function testExportFlushesBufferedOutput(): void
+    {
+        $stream = tmpfile();
+        stream_filter_append($stream, 'zlib.deflate', STREAM_FILTER_WRITE, ['window' => -15]);
+        $target = $this->createStreamTarget($stream);
+        $this->exportStreamTarget($target);
+
+        $data = file_get_contents(stream_get_meta_data($stream)['uri']);
+        $this->assertSame(
+            "[info] message-1\n[debug] message-2\n[error] message-3\n",
+            inflate_add(inflate_init(ZLIB_ENCODING_RAW), $data),
+        );
+        fclose($stream);
+    }
+
+    public function testExportIntervalIsRestoredAfterExportThrows(): void
+    {
+        $stream = fopen('php://memory', 'w+');
+        $target = new StreamTarget(
+            $stream,
+            format: static fn() => throw new RuntimeException('Formatting failed.'),
+            exportInterval: 1,
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], false);
+            self::fail('Expected formatting to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('Formatting failed.', $exception->getMessage());
+        }
+
+        $target->setFormat(static fn(Message $message) => $message->message());
+        $target->collect([new Message(LogLevel::INFO, 'second')], false);
+        rewind($stream);
+        self::assertSame("first\nsecond\n", stream_get_contents($stream));
+        fclose($stream);
     }
 
     public function testExportToStreamWrapperWithoutLock(): void
@@ -192,7 +238,7 @@ final class StreamTargetTest extends TestCase
         $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
 
         $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Unable to export the log because of an error writing to the stream');
+        $this->expectExceptionMessage('Unable to export the log because the stream accepted zero bytes.');
         $target->collect(
             [
                 new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),

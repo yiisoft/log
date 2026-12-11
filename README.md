@@ -156,6 +156,28 @@ Extra logging targets are implemented as separate packages:
 - [File](https://github.com/yiisoft/log-target-file)
 - [Syslog](https://github.com/yiisoft/log-target-syslog)
 
+#### `StreamTarget`
+
+`StreamTarget` writes log messages to the specified output stream, `php://stdout` by default. The stream may be
+specified as a string identifier or as a stream resource:
+
+```php
+$target = new \Yiisoft\Log\StreamTarget('php://stderr');
+$target = new \Yiisoft\Log\StreamTarget(fopen('php://memory', 'w+'));
+```
+
+When a string identifier is given, the target opens the stream, writes the messages, and closes the stream on every
+export, so external log rotation keeps working. When a stream resource is given, the target writes to this resource
+on every export and never closes it, so it can be used with sockets, pipes, and streams that cannot be reopened
+by URI, such as `php://memory` and `php://temp`.
+
+Before writing, the target locks the stream with `flock()`, so that several processes writing to the same stream do
+not mix their records. The lock is best-effort: it protects only a stream that supports locking and that every
+process opens on its own, such as a file specified as a string identifier. Sockets, `php://memory`, `php://temp`,
+and `php://output` cannot be locked, and a stream resource shared between processes, for example a socket
+inherited by forked workers, is not protected even when `flock()` succeeds. Such a resource must have a single
+writer.
+
 ### Context providers
 
 Context providers are used to provide additional context data for log messages. You can define your own context provider

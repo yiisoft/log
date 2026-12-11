@@ -3,6 +3,16 @@
 ## 2.2.2 under development
 
 - Enh #146: Move `Target` configuration to constructor parameters and deprecate the corresponding setters (@WarLikeLaux)
+- Bug #158: `StreamTarget` now writes to a stream resource passed to it on every export and does not close it and
+  replace it with its URI, which failed for streams without a URI (e.g. sockets) and for streams that cannot be
+  reopened by URI, such as `php://memory` (@vjik)
+- Bug #158: `StreamTarget` now writes the remaining part of the log when the stream accepts only a part of it in a
+  single write, and throws an exception when the write cannot be completed, instead of silently dropping the rest
+  (@vjik)
+- Bug #158: `StreamTarget` no longer emits a PHP warning when the stream does not support locking (@vjik)
+- Bug #158: Restore the configured export interval after a target throws during export (@samdark)
+- Enh #158: `StreamTarget` flushes the stream after every export while still holding the lock, so that output
+  buffered by a write filter or a buffering stream wrapper becomes visible immediately (@samdark)
 
 ## 2.2.1 March 22, 2026
 

@@ -118,9 +118,12 @@ abstract class Target
             // set exportInterval to 0 to avoid triggering export again while exporting
             $oldExportInterval = $this->exportInterval;
             $this->exportInterval = 0;
-            $this->export();
-            $this->exportInterval = $oldExportInterval;
-            $this->messages = [];
+            try {
+                $this->export();
+                $this->messages = [];
+            } finally {
+                $this->exportInterval = $oldExportInterval;
+            }
         }
     }
 

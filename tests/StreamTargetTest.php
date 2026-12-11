@@ -10,9 +10,29 @@ use Psr\Log\LogLevel;
 use RuntimeException;
 use Yiisoft\Log\Message;
 use Yiisoft\Log\StreamTarget;
+use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
+use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 
 use function fclose;
 use function fopen;
+use function file_get_contents;
+use function inflate_add;
+use function inflate_init;
+use function is_resource;
+use function rewind;
+use function stream_filter_append;
+use function stream_get_contents;
+use function stream_get_meta_data;
+use function stream_socket_pair;
+use function tmpfile;
+
+use const PHP_OS_FAMILY;
+use const STREAM_FILTER_WRITE;
+use const STREAM_IPPROTO_IP;
+use const STREAM_PF_INET;
+use const STREAM_PF_UNIX;
+use const STREAM_SOCK_STREAM;
+use const ZLIB_ENCODING_RAW;
 
 final class StreamTargetTest extends TestCase
 {
@@ -30,6 +50,88 @@ final class StreamTargetTest extends TestCase
         $this->expectOutputString("[info] message-1\n[debug] message-2\n[error] message-3\n");
     }
 
+    public function testExportWithStreamWithoutUri(): void
+    {
+        // `stream_socket_pair()` supports only `STREAM_PF_INET` on Windows and only `STREAM_PF_UNIX` on other platforms.
+        $domain = PHP_OS_FAMILY === 'Windows' ? STREAM_PF_INET : STREAM_PF_UNIX;
+        [$stream, $peer] = stream_socket_pair($domain, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertArrayNotHasKey('uri', stream_get_meta_data($stream));
+        $target = new StreamTarget($stream);
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $messages = [
+            new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+            new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+            new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+        ];
+
+        $target->collect($messages, true);
+        $this->assertIsResource($stream, 'The target must not close the stream resource it was given.');
+        $target->collect($messages, true);
+
+        $expected = "[info] message-1\n[debug] message-2\n[error] message-3\n";
+        fclose($stream);
+        $this->assertSame($expected . $expected, stream_get_contents($peer));
+        fclose($peer);
+    }
+
+    public function testExportFlushesBufferedOutput(): void
+    {
+        $stream = tmpfile();
+        stream_filter_append($stream, 'zlib.deflate', STREAM_FILTER_WRITE, ['window' => -15]);
+        $target = $this->createStreamTarget($stream);
+        $this->exportStreamTarget($target);
+
+        $data = file_get_contents(stream_get_meta_data($stream)['uri']);
+        $this->assertSame(
+            "[info] message-1\n[debug] message-2\n[error] message-3\n",
+            inflate_add(inflate_init(ZLIB_ENCODING_RAW), $data),
+        );
+        fclose($stream);
+    }
+
+    public function testExportIntervalIsRestoredAfterExportThrows(): void
+    {
+        $stream = fopen('php://memory', 'w+');
+        $target = new StreamTarget(
+            $stream,
+            format: static fn() => throw new RuntimeException('Formatting failed.'),
+            exportInterval: 1,
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], false);
+            self::fail('Expected formatting to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('Formatting failed.', $exception->getMessage());
+        }
+
+        $target->setFormat(static fn(Message $message) => $message->message());
+        $target->collect([new Message(LogLevel::INFO, 'second')], false);
+        rewind($stream);
+        self::assertSame("first\nsecond\n", stream_get_contents($stream));
+        fclose($stream);
+    }
+
+    public function testExportToStreamWrapperWithoutLock(): void
+    {
+        $target = new StreamTarget(StreamWrapperWithoutLock::open());
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
+
+        $this->assertSame(
+            "[info] message-1\n[debug] message-2\n[error] message-3\n",
+            StreamWrapperWithoutLock::$lastOpened->written,
+        );
+    }
+
     public function testExportWithReopenedStream(): void
     {
         $target = $this->createStreamTarget(fopen('php://output', 'w'));
@@ -39,6 +141,37 @@ final class StreamTargetTest extends TestCase
         $this->exportStreamTarget($target);
 
         $this->expectOutputString($expected . $expected);
+    }
+
+    public static function dataStreamResourceThatCannotBeReopened(): array
+    {
+        return [
+            'memory' => ['php://memory'],
+            'temp' => ['php://temp'],
+        ];
+    }
+
+    /**
+     * @dataProvider dataStreamResourceThatCannotBeReopened
+     */
+    public function testExportWithStreamResourceThatCannotBeReopened(string $uri): void
+    {
+        $stream = fopen($uri, 'w+');
+        $target = new StreamTarget($stream);
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $messages = [
+            new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+            new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+            new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+        ];
+        $expected = "[info] message-1\n[debug] message-2\n[error] message-3\n";
+
+        $target->collect($messages, true);
+        $target->collect($messages, true);
+
+        $this->assertTrue(is_resource($stream), 'The target must not close the stream resource it was given.');
+        rewind($stream);
+        $this->assertSame($expected . $expected, stream_get_contents($stream));
     }
 
     public function testExportThrowExceptionForStreamCannotBeOpened(): void
@@ -77,6 +210,43 @@ final class StreamTargetTest extends TestCase
         $target = $this->createStreamTarget($stream);
         $this->expectException(RuntimeException::class);
         $this->exportStreamTarget($target);
+    }
+
+    public function testExportWithStreamAcceptingPartOfTheDataPerWrite(): void
+    {
+        $target = new StreamTarget(PartialWriteStreamWrapper::open(maxBytesPerWrite: 10));
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
+
+        $this->assertSame(
+            "[info] message-1\n[debug] message-2\n[error] message-3\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+        );
+    }
+
+    public function testExportThrowExceptionWhenStreamStopsAcceptingData(): void
+    {
+        $target = new StreamTarget(PartialWriteStreamWrapper::open(maxBytesPerWrite: 10, capacity: 10));
+        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Unable to export the log because the stream accepted zero bytes.');
+        $target->collect(
+            [
+                new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
+                new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
+                new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
+            ],
+            true,
+        );
     }
 
     public function testSetLevelsViaConstructor(): void

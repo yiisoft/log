@@ -2,6 +2,7 @@
 
 <phpunit
     bootstrap="vendor/autoload.php"
+    cacheResultFile="runtime/.phpunit.result.cache"
     colors="true"
     verbose="true"
     failOnRisky="true"

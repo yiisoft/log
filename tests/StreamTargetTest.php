@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Yiisoft\Log\Tests;
 
-use Closure;
 use PHPUnit\Framework\TestCase;
 use InvalidArgumentException;
 use Psr\Log\LogLevel;
@@ -14,7 +13,6 @@ use Yiisoft\Log\StreamTarget;
 use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 
-use function extension_loaded;
 use function fclose;
 use function fopen;
 use function file_get_contents;
@@ -28,7 +26,6 @@ use function stream_get_meta_data;
 use function stream_socket_pair;
 use function tmpfile;
 
-use const PHP_INT_MAX;
 use const PHP_OS_FAMILY;
 use const STREAM_FILTER_WRITE;
 use const STREAM_IPPROTO_IP;
@@ -79,10 +76,6 @@ final class StreamTargetTest extends TestCase
 
     public function testExportFlushesBufferedOutput(): void
     {
-        if (!extension_loaded('zlib')) {
-            $this->markTestSkipped('Requires zlib.');
-        }
-
         $stream = tmpfile();
         stream_filter_append($stream, 'zlib.deflate', STREAM_FILTER_WRITE, ['window' => -15]);
         $target = $this->createStreamTarget($stream);
@@ -96,40 +89,27 @@ final class StreamTargetTest extends TestCase
         fclose($stream);
     }
 
-    public static function flushFailures(): array
+    public function testExportIntervalIsRestoredAfterExportThrows(): void
     {
-        return [
-            'false' => [static fn(): bool => false, 'Unable to flush the log stream.'],
-            'exception' => [static fn(): bool => throw new RuntimeException('Flush failed.'), 'Flush failed.'],
-        ];
-    }
-
-    /**
-     * @dataProvider flushFailures
-     */
-    public function testFailedFlushReportsErrorAndDoesNotReplayAcceptedMessages(Closure $onFlush, string $error): void
-    {
-        $stream = PartialWriteStreamWrapper::open(PHP_INT_MAX);
-        $wrapper = PartialWriteStreamWrapper::$lastOpened;
-        $wrapper->onFlush = $onFlush;
+        $stream = fopen('php://memory', 'w+');
         $target = new StreamTarget(
             $stream,
-            format: static fn(Message $message) => $message->message(),
+            format: static fn() => throw new RuntimeException('Formatting failed.'),
             exportInterval: 1,
         );
 
         try {
             $target->collect([new Message(LogLevel::INFO, 'first')], false);
-            self::fail('Expected the flush to fail.');
+            self::fail('Expected formatting to fail.');
         } catch (RuntimeException $exception) {
-            self::assertSame($error, $exception->getMessage());
-        } finally {
-            $wrapper->onFlush = null;
+            self::assertSame('Formatting failed.', $exception->getMessage());
         }
 
-        $target->collect([], true);
+        $target->setFormat(static fn(Message $message) => $message->message());
         $target->collect([new Message(LogLevel::INFO, 'second')], false);
-        self::assertSame("first\nsecond\n", $wrapper->written);
+        rewind($stream);
+        self::assertSame("first\nsecond\n", stream_get_contents($stream));
+        fclose($stream);
     }
 
     public function testExportToStreamWrapperWithoutLock(): void

@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Yiisoft\Log\Tests\TestAsset;
 
-use Closure;
-
 use function fopen;
 use function in_array;
 use function min;
@@ -44,9 +42,6 @@ final class PartialWriteStreamWrapper
      * @var string The data accepted by the stream.
      */
     public string $written = '';
-
-    /** @var (Closure(): bool)|null */
-    public ?Closure $onFlush = null;
 
     private int $maxBytesPerWrite = PHP_INT_MAX;
     private int $remainingCapacity = PHP_INT_MAX;
@@ -105,9 +100,9 @@ final class PartialWriteStreamWrapper
         return strlen($accepted);
     }
 
-    public function stream_flush(): bool
+    public function stream_flush(): void
     {
-        return $this->onFlush === null || ($this->onFlush)();
+        // The wrapper writes immediately and has nothing to flush.
     }
 
     public function stream_lock(int $operation): bool

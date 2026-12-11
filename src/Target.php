@@ -360,14 +360,6 @@ abstract class Target
     }
 
     /**
-     * Releases messages already accepted by the destination so a later collection cannot replay them.
-     */
-    protected function clearExportedMessages(): void
-    {
-        $this->messages = [];
-    }
-
-    /**
      * Gets a list of formatted log messages.
      *
      * @return string[] The list of formatted log messages.

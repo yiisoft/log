@@ -18,9 +18,11 @@ use function get_resource_type;
 use function is_resource;
 use function sprintf;
 use function strlen;
+use function count;
+use function is_string;
 use function substr;
 
-use function is_string;
+use function array_slice;
 
 use const LOCK_EX;
 use const LOCK_UN;
@@ -30,6 +32,19 @@ use const LOCK_UN;
  */
 final class StreamTarget extends Target
 {
+    /**
+     * @var string The bytes of the formatted messages that a failed export has not written to the stream yet.
+     * The next export writes them as is, so the bytes sent to the stream do not depend on what the format
+     * callable returns for the messages they were formatted from.
+     */
+    private string $pendingPayload = '';
+
+    /**
+     * @var int The number of the buffered messages covered by the bytes already written to the stream and by
+     * {@see StreamTarget::$pendingPayload}. The messages after them are formatted and written by the next export.
+     */
+    private int $coveredMessages = 0;
+
     /**
      * @param resource|string $stream A string stream identifier or a stream resource. The identifier is reopened
      * on every export, while the resource is left open and is reused for every export. A resource shared between
@@ -66,15 +81,17 @@ final class StreamTarget extends Target
         @flock($stream, LOCK_EX);
 
         try {
-            $payload = $this->formatMessages("\n");
+            $payload = $this->pendingPayload . $this->formatNewMessages();
             $length = strlen($payload);
             $offset = 0;
             while ($offset < $length) {
                 $written = fwrite($stream, $offset === 0 ? $payload : substr($payload, $offset, 8192));
                 if ($written === 0) {
+                    $this->rememberUnwritten($payload, $offset);
                     throw new RuntimeException('Unable to export the log because the stream accepted zero bytes.');
                 }
                 if ($written === false) {
+                    $this->rememberUnwritten($payload, $offset);
                     throw new RuntimeException(sprintf(
                         'Unable to export the log because of an error writing to the stream: %s',
                         error_get_last()['message'] ?? '',
@@ -84,8 +101,13 @@ final class StreamTarget extends Target
                 $offset += $written;
             }
 
+            $this->pendingPayload = '';
+            $this->coveredMessages = count($this->getMessages());
+
             // Flushing is best-effort because user-space wrappers can flush without returning a value.
             fflush($stream);
+
+            $this->coveredMessages = 0;
         } finally {
             @flock($stream, LOCK_UN);
 
@@ -94,6 +116,36 @@ final class StreamTarget extends Target
                 fclose($stream);
             }
         }
+    }
+
+    /**
+     * Remembers the bytes that the failed export has not written to the stream yet and the number of the
+     * buffered messages covered by the bytes it has written, so the next export resumes from there.
+     *
+     * @param string $payload The payload the failed export was writing.
+     * @param int $offset The number of the payload bytes written before the failure.
+     */
+    private function rememberUnwritten(string $payload, int $offset): void
+    {
+        $this->pendingPayload = substr($payload, $offset);
+        $this->coveredMessages = count($this->getMessages());
+    }
+
+    /**
+     * Formats the messages buffered after the failed export, i.e. the messages that are not covered by the
+     * bytes already written to the stream and by {@see StreamTarget::$pendingPayload}.
+     *
+     * @return string The formatted messages, each followed by a line feed.
+     */
+    private function formatNewMessages(): string
+    {
+        $formatted = '';
+
+        foreach (array_slice($this->getFormattedMessages(), $this->coveredMessages) as $message) {
+            $formatted .= $message . "\n";
+        }
+
+        return $formatted;
     }
 
     /**

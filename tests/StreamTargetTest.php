@@ -12,6 +12,7 @@ use Yiisoft\Log\Message;
 use Yiisoft\Log\StreamTarget;
 use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
+use Yiisoft\Log\Tests\TestAsset\ThrowingFlushStreamWrapper;
 
 use function fclose;
 use function fopen;
@@ -26,6 +27,7 @@ use function stream_get_meta_data;
 use function stream_socket_pair;
 use function tmpfile;
 
+use const PHP_INT_MAX;
 use const PHP_OS_FAMILY;
 use const STREAM_FILTER_WRITE;
 use const STREAM_IPPROTO_IP;
@@ -246,6 +248,151 @@ final class StreamTargetTest extends TestCase
                 new Message(LogLevel::ERROR, 'message-3', ['foo' => 1]),
             ],
             true,
+        );
+    }
+
+    public function testExportWritesOnlyRemainingBytesAfterPartialWriteFailure(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget($stream);
+        $target->setFormat(static fn(Message $message) => $message->message());
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first\nsecond\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The bytes already written before the failed export must not be written again.',
+        );
+    }
+
+    public function testExportWritesOnlyRemainingBytesAfterWriteError(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget($stream);
+        $target->setFormat(static fn(Message $message) => $message->message());
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteError = true;
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertStringStartsWith(
+                'Unable to export the log because of an error writing to the stream',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteError = false;
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first\nsecond\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The bytes already written before the failed export must not be written again.',
+        );
+    }
+
+    public function testExportUsesTheFirstFormattingAfterPartialWriteFailure(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget($stream);
+        $formatCounts = [];
+        $target->setFormat(static function (Message $message) use (&$formatCounts): string {
+            $key = $message->message();
+            $formatCounts[$key] = ($formatCounts[$key] ?? 0) + 1;
+            return $key . '-' . $formatCounts[$key];
+        });
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first-1\nsecond-1\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The retry must write the remaining bytes of the first formatting instead of re-formatting the messages.',
+        );
+    }
+
+    public function testExportWritesOnlyNewMessagesAfterFlushFailure(): void
+    {
+        $target = new StreamTarget(ThrowingFlushStreamWrapper::open(flushExceptions: 1));
+        $target->setFormat(static fn(Message $message) => $message->message());
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the flush to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The flush failed.', $exception->getMessage());
+        }
+
+        self::assertSame("first\n", ThrowingFlushStreamWrapper::$lastOpened->written);
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first\nsecond\n",
+            ThrowingFlushStreamWrapper::$lastOpened->written,
+            'The message written before the failed flush must not be written again.',
+        );
+    }
+
+    public function testExportUsesTheFirstFormattingAfterFlushFailure(): void
+    {
+        $target = new StreamTarget(ThrowingFlushStreamWrapper::open(flushExceptions: 1));
+        $formatCounts = [];
+        $target->setFormat(static function (Message $message) use (&$formatCounts): string {
+            $key = $message->message();
+            $formatCounts[$key] = ($formatCounts[$key] ?? 0) + 1;
+            return $key . '-' . $formatCounts[$key];
+        });
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the flush to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The flush failed.', $exception->getMessage());
+        }
+
+        self::assertSame("first-1\n", ThrowingFlushStreamWrapper::$lastOpened->written);
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first-1\nsecond-1\n",
+            ThrowingFlushStreamWrapper::$lastOpened->written,
+            'The retry must not send a new formatting of the message written before the failed flush.',
         );
     }
 

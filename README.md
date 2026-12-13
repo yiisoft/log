@@ -178,6 +178,9 @@ and `php://output` cannot be locked, and a stream resource shared between proces
 inherited by forked workers, is not protected even when `flock()` succeeds. Such a resource must have a single
 writer.
 
+When an export fails, the target throws an exception and keeps the messages, so the next export retries them,
+writing only the bytes not written before the failure.
+
 ### Context providers
 
 Context providers are used to provide additional context data for log messages. You can define your own context provider

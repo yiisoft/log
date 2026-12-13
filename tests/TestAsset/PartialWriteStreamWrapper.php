@@ -22,7 +22,11 @@ use const PHP_INT_MAX;
  *
  * The stream accepts at most the given number of bytes per `fwrite()` call and stops accepting data when the
  * given total capacity is exhausted. The accepted data is accumulated in {@see PartialWriteStreamWrapper::$written}
- * of the {@see PartialWriteStreamWrapper::$lastOpened} wrapper instance.
+ * of the {@see PartialWriteStreamWrapper::$lastOpened} wrapper instance. The capacity can be restored with
+ * {@see PartialWriteStreamWrapper::refill()}, which emulates a stream that becomes writable again. By default,
+ * the stream reports accepting zero bytes when the capacity is exhausted; with
+ * {@see PartialWriteStreamWrapper::$failWithWriteError} enabled, it reports a write error instead, so that
+ * `fwrite()` returns `false`.
  */
 final class PartialWriteStreamWrapper
 {
@@ -42,6 +46,12 @@ final class PartialWriteStreamWrapper
      * @var string The data accepted by the stream.
      */
     public string $written = '';
+
+    /**
+     * @var bool Whether the stream reports a write error instead of accepting zero bytes when the capacity is
+     * exhausted, so that `fwrite()` returns `false` instead of `0`.
+     */
+    public bool $failWithWriteError = false;
 
     private int $maxBytesPerWrite = PHP_INT_MAX;
     private int $remainingCapacity = PHP_INT_MAX;
@@ -64,6 +74,17 @@ final class PartialWriteStreamWrapper
         return fopen(self::SCHEME . '://stream', 'wb', false, stream_context_create([
             self::SCHEME => ['maxBytesPerWrite' => $maxBytesPerWrite, 'capacity' => $capacity],
         ]));
+    }
+
+    /**
+     * Restores the capacity of the stream, emulating a stream that becomes writable again after it stopped
+     * accepting data.
+     *
+     * @param int $capacity The total number of bytes the stream accepts.
+     */
+    public function refill(int $capacity = PHP_INT_MAX): void
+    {
+        $this->remainingCapacity = $capacity;
     }
 
     public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
@@ -89,6 +110,10 @@ final class PartialWriteStreamWrapper
         }
 
         if ($this->remainingCapacity === 0) {
+            if ($this->failWithWriteError) {
+                return -1;
+            }
+
             return 0;
         }
 

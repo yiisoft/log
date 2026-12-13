@@ -15,18 +15,24 @@ use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 use Yiisoft\Log\Tests\TestAsset\ThrowingFlushStreamWrapper;
 
 use function fclose;
-use function fopen;
 use function file_get_contents;
+use function fopen;
 use function inflate_add;
 use function inflate_init;
 use function is_resource;
+use function mkdir;
+use function rename;
 use function rewind;
+use function rmdir;
 use function stream_filter_append;
 use function stream_get_contents;
 use function stream_get_meta_data;
 use function stream_socket_pair;
-use function tmpfile;
+use function sys_get_temp_dir;
+use function uniqid;
+use function unlink;
 
+use const DIRECTORY_SEPARATOR;
 use const PHP_INT_MAX;
 use const PHP_OS_FAMILY;
 use const STREAM_FILTER_WRITE;
@@ -136,13 +142,25 @@ final class StreamTargetTest extends TestCase
 
     public function testExportWithReopenedStream(): void
     {
-        $target = $this->createStreamTarget(fopen('php://output', 'w'));
-        $expected = "[info] message-1\n[debug] message-2\n[error] message-3\n";
+        $directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . uniqid('yiisoft-log-');
+        mkdir($directory);
+        $logFile = $directory . DIRECTORY_SEPARATOR . 'app.log';
+        $rotatedLogFile = $directory . DIRECTORY_SEPARATOR . 'app.log.1';
+        $target = $this->createStreamTarget($logFile);
 
-        $this->exportStreamTarget($target);
-        $this->exportStreamTarget($target);
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            // Emulate external log rotation.
+            rename($logFile, $rotatedLogFile);
+            $target->collect([new Message(LogLevel::INFO, 'second')], true);
 
-        $this->expectOutputString($expected . $expected);
+            $this->assertSame("[info] first\n", file_get_contents($rotatedLogFile));
+            $this->assertSame("[info] second\n", file_get_contents($logFile));
+        } finally {
+            @unlink($logFile);
+            @unlink($rotatedLogFile);
+            @rmdir($directory);
+        }
     }
 
     public static function dataStreamResourceThatCannotBeReopened(): array

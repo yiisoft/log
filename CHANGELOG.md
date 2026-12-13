@@ -11,8 +11,7 @@
   After a failed export, the next one writes only the remaining bytes (@vjik)
 - Bug #158: `StreamTarget` no longer emits a PHP warning when the stream does not support locking (@vjik)
 - Bug #158: Restore the configured export interval after a target throws during export (@samdark)
-- Enh #158: `StreamTarget` flushes the stream after every export while still holding the lock, so that output
-  buffered by a write filter or a buffering stream wrapper becomes visible immediately (@samdark)
+- Enh #158: `StreamTarget` attempts to flush buffered output before releasing the lock (@samdark)
 
 ## 2.2.1 March 22, 2026
 

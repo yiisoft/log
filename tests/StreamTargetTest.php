@@ -152,6 +152,45 @@ final class StreamTargetTest extends TestCase
         );
     }
 
+    public function testExportReportsFormattingErrorWhenCleanupFailsToo(): void
+    {
+        $formattingFails = true;
+        $target = new StreamTarget(
+            PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX),
+            format: static function (Message $message) use (&$formattingFails): string {
+                if ($formattingFails) {
+                    throw new RuntimeException('Formatting failed.');
+                }
+                return $message->message();
+            },
+        );
+        PartialWriteStreamWrapper::$lastOpened->failWithUnlockException = true;
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected formatting to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Formatting failed.',
+                $exception->getMessage(),
+                'The formatting error must be reported, not the cleanup error that followed it.',
+            );
+        }
+
+        self::assertSame('', PartialWriteStreamWrapper::$lastOpened->written);
+
+        $formattingFails = false;
+        PartialWriteStreamWrapper::$lastOpened->failWithUnlockException = false;
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first\nsecond\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The messages must stay buffered for the next export when formatting fails.',
+        );
+    }
+
     public function testExportToStreamWrapperWithoutLock(): void
     {
         $target = new StreamTarget(

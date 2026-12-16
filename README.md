@@ -178,8 +178,9 @@ and `php://output` cannot be locked, and a stream resource shared between proces
 inherited by forked workers, is not protected even when `flock()` succeeds. Such a resource must have a single
 writer.
 
-When an export fails, the target throws an exception and keeps the messages, so the next export retries them,
-writing only the bytes not written before the failure.
+When an export fails after the messages are formatted, the target throws an exception and keeps the bytes that
+were not written, so the next export writes them before the new messages and does not format the written messages
+again. When formatting itself fails, the messages stay buffered, and the next export retries them.
 
 ### Context providers
 

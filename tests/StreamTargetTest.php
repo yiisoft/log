@@ -13,6 +13,7 @@ use Yiisoft\Log\StreamTarget;
 use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 use Yiisoft\Log\Tests\TestAsset\ThrowingFlushStreamWrapper;
+use Yiisoft\Log\Tests\TestAsset\ThrowingUnlockStreamWrapper;
 
 use function fclose;
 use function file_get_contents;
@@ -64,8 +65,10 @@ final class StreamTargetTest extends TestCase
         $domain = PHP_OS_FAMILY === 'Windows' ? STREAM_PF_INET : STREAM_PF_UNIX;
         [$stream, $peer] = stream_socket_pair($domain, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
         $this->assertArrayNotHasKey('uri', stream_get_meta_data($stream));
-        $target = new StreamTarget($stream);
-        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
         $messages = [
             new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
             new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
@@ -86,7 +89,10 @@ final class StreamTargetTest extends TestCase
     {
         $stream = tmpfile();
         stream_filter_append($stream, 'zlib.deflate', STREAM_FILTER_WRITE, ['window' => -15]);
-        $target = $this->createStreamTarget($stream);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
         $this->exportStreamTarget($target);
 
         $data = file_get_contents(stream_get_meta_data($stream)['uri']);
@@ -100,9 +106,15 @@ final class StreamTargetTest extends TestCase
     public function testExportIntervalIsRestoredAfterExportThrows(): void
     {
         $stream = fopen('php://memory', 'w+');
+        $formattingFails = true;
         $target = new StreamTarget(
             $stream,
-            format: static fn() => throw new RuntimeException('Formatting failed.'),
+            format: static function (Message $message) use (&$formattingFails): string {
+                if ($formattingFails) {
+                    throw new RuntimeException('Formatting failed.');
+                }
+                return $message->message();
+            },
             exportInterval: 1,
         );
 
@@ -113,17 +125,39 @@ final class StreamTargetTest extends TestCase
             self::assertSame('Formatting failed.', $exception->getMessage());
         }
 
-        $target->setFormat(static fn(Message $message) => $message->message());
+        $formattingFails = false;
         $target->collect([new Message(LogLevel::INFO, 'second')], false);
         rewind($stream);
         self::assertSame("first\nsecond\n", stream_get_contents($stream));
         fclose($stream);
     }
 
+    public function testExportClosesStreamWhenFormattingFails(): void
+    {
+        $target = new StreamTarget(
+            PartialWriteStreamWrapper::uri(),
+            format: static fn() => throw new RuntimeException('Formatting failed.'),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected formatting to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('Formatting failed.', $exception->getMessage());
+        }
+
+        self::assertTrue(
+            PartialWriteStreamWrapper::$lastOpened->closed,
+            'The target must close the stream it opened even when the export fails.',
+        );
+    }
+
     public function testExportToStreamWrapperWithoutLock(): void
     {
-        $target = new StreamTarget(StreamWrapperWithoutLock::open());
-        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $target = new StreamTarget(
+            StreamWrapperWithoutLock::open(),
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
 
         $target->collect(
             [
@@ -146,7 +180,10 @@ final class StreamTargetTest extends TestCase
         mkdir($directory);
         $logFile = $directory . DIRECTORY_SEPARATOR . 'app.log';
         $rotatedLogFile = $directory . DIRECTORY_SEPARATOR . 'app.log.1';
-        $target = $this->createStreamTarget($logFile);
+        $target = new StreamTarget(
+            $logFile,
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
 
         try {
             $target->collect([new Message(LogLevel::INFO, 'first')], true);
@@ -177,8 +214,10 @@ final class StreamTargetTest extends TestCase
     public function testExportWithStreamResourceThatCannotBeReopened(string $uri): void
     {
         $stream = fopen($uri, 'w+');
-        $target = new StreamTarget($stream);
-        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
         $messages = [
             new Message(LogLevel::INFO, 'message-1', ['foo' => 'bar']),
             new Message(LogLevel::DEBUG, 'message-2', ['foo' => true]),
@@ -234,8 +273,10 @@ final class StreamTargetTest extends TestCase
 
     public function testExportWithStreamAcceptingPartOfTheDataPerWrite(): void
     {
-        $target = new StreamTarget(PartialWriteStreamWrapper::open(maxBytesPerWrite: 10));
-        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $target = new StreamTarget(
+            PartialWriteStreamWrapper::open(maxBytesPerWrite: 10),
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
 
         $target->collect(
             [
@@ -254,8 +295,10 @@ final class StreamTargetTest extends TestCase
 
     public function testExportThrowExceptionWhenStreamStopsAcceptingData(): void
     {
-        $target = new StreamTarget(PartialWriteStreamWrapper::open(maxBytesPerWrite: 10, capacity: 10));
-        $target->setFormat(static fn(Message $message) => "[{$message->level()}] {$message->message()}");
+        $target = new StreamTarget(
+            PartialWriteStreamWrapper::open(maxBytesPerWrite: 10, capacity: 10),
+            format: static fn(Message $message) => "[{$message->level()}] {$message->message()}",
+        );
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unable to export the log because the stream accepted zero bytes.');
@@ -272,8 +315,10 @@ final class StreamTargetTest extends TestCase
     public function testExportWritesOnlyRemainingBytesAfterPartialWriteFailure(): void
     {
         $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
-        $target = new StreamTarget($stream);
-        $target->setFormat(static fn(Message $message) => $message->message());
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
 
         try {
             $target->collect([new Message(LogLevel::INFO, 'first')], true);
@@ -301,8 +346,10 @@ final class StreamTargetTest extends TestCase
     public function testExportWritesOnlyRemainingBytesAfterWriteError(): void
     {
         $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
-        $target = new StreamTarget($stream);
-        $target->setFormat(static fn(Message $message) => $message->message());
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
         PartialWriteStreamWrapper::$lastOpened->failWithWriteError = true;
 
         try {
@@ -329,16 +376,48 @@ final class StreamTargetTest extends TestCase
         );
     }
 
+    public function testExportWritesOnlyRemainingBytesAfterWriteException(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteException = true;
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The write failed.', $exception->getMessage());
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteException = false;
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first\nsecond\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The bytes already written before the failed export must not be written again.',
+        );
+    }
+
     public function testExportUsesTheFirstFormattingAfterPartialWriteFailure(): void
     {
         $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
-        $target = new StreamTarget($stream);
         $formatCounts = [];
-        $target->setFormat(static function (Message $message) use (&$formatCounts): string {
-            $key = $message->message();
-            $formatCounts[$key] = ($formatCounts[$key] ?? 0) + 1;
-            return $key . '-' . $formatCounts[$key];
-        });
+        $target = new StreamTarget(
+            $stream,
+            format: static function (Message $message) use (&$formatCounts): string {
+                $key = $message->message();
+                $formatCounts[$key] = ($formatCounts[$key] ?? 0) + 1;
+                return $key . '-' . $formatCounts[$key];
+            },
+        );
 
         try {
             $target->collect([new Message(LogLevel::INFO, 'first')], true);
@@ -361,12 +440,19 @@ final class StreamTargetTest extends TestCase
             PartialWriteStreamWrapper::$lastOpened->written,
             'The retry must write the remaining bytes of the first formatting instead of re-formatting the messages.',
         );
+        self::assertSame(
+            ['first' => 1, 'second' => 1],
+            $formatCounts,
+            'The retry must not format the message written before the failed export again.',
+        );
     }
 
     public function testExportWritesOnlyNewMessagesAfterFlushFailure(): void
     {
-        $target = new StreamTarget(ThrowingFlushStreamWrapper::open(flushExceptions: 1));
-        $target->setFormat(static fn(Message $message) => $message->message());
+        $target = new StreamTarget(
+            ThrowingFlushStreamWrapper::open(flushExceptions: 1),
+            format: static fn(Message $message) => $message->message(),
+        );
 
         try {
             $target->collect([new Message(LogLevel::INFO, 'first')], true);
@@ -388,13 +474,15 @@ final class StreamTargetTest extends TestCase
 
     public function testExportUsesTheFirstFormattingAfterFlushFailure(): void
     {
-        $target = new StreamTarget(ThrowingFlushStreamWrapper::open(flushExceptions: 1));
         $formatCounts = [];
-        $target->setFormat(static function (Message $message) use (&$formatCounts): string {
-            $key = $message->message();
-            $formatCounts[$key] = ($formatCounts[$key] ?? 0) + 1;
-            return $key . '-' . $formatCounts[$key];
-        });
+        $target = new StreamTarget(
+            ThrowingFlushStreamWrapper::open(flushExceptions: 1),
+            format: static function (Message $message) use (&$formatCounts): string {
+                $key = $message->message();
+                $formatCounts[$key] = ($formatCounts[$key] ?? 0) + 1;
+                return $key . '-' . $formatCounts[$key];
+            },
+        );
 
         try {
             $target->collect([new Message(LogLevel::INFO, 'first')], true);
@@ -412,6 +500,58 @@ final class StreamTargetTest extends TestCase
             ThrowingFlushStreamWrapper::$lastOpened->written,
             'The retry must not send a new formatting of the message written before the failed flush.',
         );
+        self::assertSame(
+            ['first' => 1, 'second' => 1],
+            $formatCounts,
+            'The retry must not format the message written before the failed flush again.',
+        );
+    }
+
+    public function testExportWritesOnlyNewMessagesAfterUnlockFailure(): void
+    {
+        $target = new StreamTarget(
+            ThrowingUnlockStreamWrapper::open(unlockExceptions: 1),
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the unlock to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The unlock failed.', $exception->getMessage());
+        }
+
+        self::assertSame("first\n", ThrowingUnlockStreamWrapper::$lastOpened->written);
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "first\nsecond\n",
+            ThrowingUnlockStreamWrapper::$lastOpened->written,
+            'The message written before the failed unlock must not be written again.',
+        );
+    }
+
+    public function testExportReportsWriteErrorWhenCleanupFailsToo(): void
+    {
+        $target = new StreamTarget(
+            PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3),
+            format: static fn(Message $message) => $message->message(),
+        );
+        PartialWriteStreamWrapper::$lastOpened->failWithUnlockException = true;
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+                'The write error must be reported, not the cleanup error that followed it.',
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
     }
 
     public function testSetLevelsViaConstructor(): void

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Yiisoft\Log\Tests\TestAsset;
 
+use RuntimeException;
+
 use function fopen;
 use function in_array;
 use function min;
@@ -14,6 +16,7 @@ use function stream_wrapper_register;
 use function strlen;
 use function substr;
 
+use const LOCK_UN;
 use const PHP_INT_MAX;
 
 /**
@@ -26,7 +29,10 @@ use const PHP_INT_MAX;
  * {@see PartialWriteStreamWrapper::refill()}, which emulates a stream that becomes writable again. By default,
  * the stream reports accepting zero bytes when the capacity is exhausted; with
  * {@see PartialWriteStreamWrapper::$failWithWriteError} enabled, it reports a write error instead, so that
- * `fwrite()` returns `false`.
+ * `fwrite()` returns `false`; with {@see PartialWriteStreamWrapper::$failWithWriteException} enabled, it throws
+ * from `stream_write()` instead, so that `fwrite()` throws. With
+ * {@see PartialWriteStreamWrapper::$failWithUnlockException} enabled, the stream throws from `stream_lock()` on
+ * unlocking, so that `flock()` throws on unlock.
  */
 final class PartialWriteStreamWrapper
 {
@@ -53,9 +59,38 @@ final class PartialWriteStreamWrapper
      */
     public bool $failWithWriteError = false;
 
+    /**
+     * @var bool Whether the stream throws from `stream_write()` instead of accepting zero bytes when the capacity
+     * is exhausted, so that `fwrite()` throws.
+     */
+    public bool $failWithWriteException = false;
+
+    /**
+     * @var bool Whether the stream throws from `stream_lock()` on unlocking instead of unlocking it, so that
+     * `flock()` throws on unlock.
+     */
+    public bool $failWithUnlockException = false;
+
+    /**
+     * @var bool Whether the stream was closed.
+     */
+    public bool $closed = false;
+
     private int $maxBytesPerWrite = PHP_INT_MAX;
     private int $remainingCapacity = PHP_INT_MAX;
     private bool $lastWriteWasShort = false;
+
+    /**
+     * Registers the stream wrapper, when it is not registered yet, and returns the URI to open a stream with it.
+     */
+    public static function uri(): string
+    {
+        if (!in_array(self::SCHEME, stream_get_wrappers(), true)) {
+            stream_wrapper_register(self::SCHEME, self::class);
+        }
+
+        return self::SCHEME . '://stream';
+    }
 
     /**
      * @param int $maxBytesPerWrite The maximum number of bytes the stream accepts per `fwrite()` call.
@@ -65,13 +100,9 @@ final class PartialWriteStreamWrapper
      */
     public static function open(int $maxBytesPerWrite, int $capacity = PHP_INT_MAX)
     {
-        if (!in_array(self::SCHEME, stream_get_wrappers(), true)) {
-            stream_wrapper_register(self::SCHEME, self::class);
-        }
-
         self::$lastOpened = null;
 
-        return fopen(self::SCHEME . '://stream', 'wb', false, stream_context_create([
+        return fopen(self::uri(), 'wb', false, stream_context_create([
             self::SCHEME => ['maxBytesPerWrite' => $maxBytesPerWrite, 'capacity' => $capacity],
         ]));
     }
@@ -110,6 +141,10 @@ final class PartialWriteStreamWrapper
         }
 
         if ($this->remainingCapacity === 0) {
+            if ($this->failWithWriteException) {
+                throw new RuntimeException('The write failed.');
+            }
+
             if ($this->failWithWriteError) {
                 return -1;
             }
@@ -132,8 +167,15 @@ final class PartialWriteStreamWrapper
 
     public function stream_lock(int $operation): bool
     {
+        if ($operation === LOCK_UN && $this->failWithUnlockException) {
+            throw new RuntimeException('The unlock failed.');
+        }
+
         return true;
     }
 
-    public function stream_close(): void {}
+    public function stream_close(): void
+    {
+        $this->closed = true;
+    }
 }

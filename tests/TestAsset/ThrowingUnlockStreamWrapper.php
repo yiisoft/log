@@ -18,8 +18,12 @@ use const LOCK_UN;
 
 /**
  * Emulates a stream that throws from `stream_lock()` the given number of times when the stream is unlocked, so that
- * `flock()` throws after the stream has already accepted the data. The accepted data is accumulated in
- * {@see ThrowingUnlockStreamWrapper::$written} of the {@see ThrowingUnlockStreamWrapper::$lastOpened} wrapper
+ * `flock()` throws after the stream has already accepted the data.
+ *
+ * The number of exceptions is taken from the `unlockExceptions` context option and is one when the option is not
+ * set, for example in a stream opened with {@see ThrowingUnlockStreamWrapper::uri()}. The accepted data is
+ * accumulated in {@see ThrowingUnlockStreamWrapper::$written} and the closing is recorded in
+ * {@see ThrowingUnlockStreamWrapper::$closed} of the {@see ThrowingUnlockStreamWrapper::$lastOpened} wrapper
  * instance.
  */
 final class ThrowingUnlockStreamWrapper
@@ -41,6 +45,11 @@ final class ThrowingUnlockStreamWrapper
      */
     public string $written = '';
 
+    /**
+     * @var bool Whether the stream was closed.
+     */
+    public bool $closed = false;
+
     private int $remainingUnlockExceptions = 0;
 
     /**
@@ -61,11 +70,24 @@ final class ThrowingUnlockStreamWrapper
         ]));
     }
 
+    /**
+     * Registers the stream wrapper, when it is not registered yet, and returns the URI to open a stream that throws
+     * once on unlocking.
+     */
+    public static function uri(): string
+    {
+        if (!in_array(self::SCHEME, stream_get_wrappers(), true)) {
+            stream_wrapper_register(self::SCHEME, self::class);
+        }
+
+        return self::SCHEME . '://stream';
+    }
+
     public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
     {
         /** @var array{unlockExceptions?: int} $config */
         $config = stream_context_get_options($this->context)[self::SCHEME] ?? [];
-        $this->remainingUnlockExceptions = $config['unlockExceptions'] ?? 0;
+        $this->remainingUnlockExceptions = $config['unlockExceptions'] ?? 1;
         self::$lastOpened = $this;
 
         return true;
@@ -93,5 +115,8 @@ final class ThrowingUnlockStreamWrapper
         return true;
     }
 
-    public function stream_close(): void {}
+    public function stream_close(): void
+    {
+        $this->closed = true;
+    }
 }

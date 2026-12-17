@@ -180,7 +180,8 @@ writer.
 
 When an export fails after the messages are formatted, the target throws an exception and keeps the bytes that
 were not written, so the next export writes them before the new messages and does not format the written messages
-again. When formatting itself fails, the messages stay buffered, and the next export retries them.
+again. The final export writes them even when there are no new messages. When formatting itself fails, the messages
+stay buffered, and the next export retries them.
 
 ### Context providers
 

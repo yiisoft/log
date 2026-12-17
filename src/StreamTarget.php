@@ -17,9 +17,9 @@ use function fopen;
 use function fwrite;
 use function get_resource_type;
 use function is_resource;
+use function is_string;
 use function sprintf;
 use function strlen;
-use function is_string;
 use function substr;
 
 use const LOCK_EX;
@@ -73,13 +73,19 @@ final class StreamTarget extends Target
 
     /**
      * Throws the error of the export that failed after the messages were formatted. By that time the messages are
-     * already taken from the buffer: the bytes that were not written are written by the next export.
+     * already taken from the buffer: the bytes that were not written are written by the next export, and the final
+     * call writes them even when there are no messages to export.
      *
      * @inheritdoc
      */
     public function collect(array $messages, bool $final): void
     {
         parent::collect($messages, $final);
+
+        if ($final && $this->exportError === null && $this->pendingPayload !== '') {
+            // The parent did not export because there were no messages, but the previous export left bytes unwritten.
+            $this->export();
+        }
 
         $exportError = $this->exportError;
         $this->exportError = null;
@@ -95,7 +101,17 @@ final class StreamTarget extends Target
 
         // Locking is best-effort: `flock()` returns `false` for streams that do not support locking and emits
         // a warning for user-space stream wrappers without `stream_lock()`, so the warning is suppressed.
-        @flock($stream, LOCK_EX);
+        try {
+            @flock($stream, LOCK_EX);
+        } catch (Throwable $e) {
+            try {
+                $this->closeStream($stream);
+            } catch (Throwable) {
+                // The locking error is reported instead of the cleanup one.
+            }
+
+            throw $e;
+        }
 
         try {
             $payload = $this->pendingPayload . $this->formatMessages("\n");
@@ -171,13 +187,15 @@ final class StreamTarget extends Target
      */
     private function closeStream($stream): void
     {
-        // Locking is best-effort: `flock()` returns `false` for streams that do not support locking and emits
-        // a warning for user-space stream wrappers without `stream_lock()`, so the warning is suppressed.
-        @flock($stream, LOCK_UN);
-
-        // Close only the stream opened by the target itself.
-        if (is_string($this->stream)) {
-            fclose($stream);
+        try {
+            // Locking is best-effort: `flock()` returns `false` for streams that do not support locking and emits
+            // a warning for user-space stream wrappers without `stream_lock()`, so the warning is suppressed.
+            @flock($stream, LOCK_UN);
+        } finally {
+            // Close only the stream opened by the target itself.
+            if (is_string($this->stream)) {
+                fclose($stream);
+            }
         }
     }
 

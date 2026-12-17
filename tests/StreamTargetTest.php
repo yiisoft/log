@@ -13,6 +13,7 @@ use Yiisoft\Log\StreamTarget;
 use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 use Yiisoft\Log\Tests\TestAsset\ThrowingFlushStreamWrapper;
+use Yiisoft\Log\Tests\TestAsset\ThrowingLockStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\ThrowingUnlockStreamWrapper;
 
 use function fclose;
@@ -149,6 +150,70 @@ final class StreamTargetTest extends TestCase
         self::assertTrue(
             PartialWriteStreamWrapper::$lastOpened->closed,
             'The target must close the stream it opened even when the export fails.',
+        );
+    }
+
+    public function testExportClosesStreamWhenLockFails(): void
+    {
+        $target = new StreamTarget(
+            ThrowingLockStreamWrapper::uri(),
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the lock to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The lock failed.', $exception->getMessage());
+        }
+
+        self::assertSame('', ThrowingLockStreamWrapper::$lastOpened->written);
+        self::assertTrue(
+            ThrowingLockStreamWrapper::$lastOpened->closed,
+            'The target must close the stream it opened even when the lock fails.',
+        );
+    }
+
+    public function testExportReportsLockErrorWhenCleanupFailsToo(): void
+    {
+        $target = new StreamTarget(
+            ThrowingLockStreamWrapper::open(),
+            format: static fn(Message $message) => $message->message(),
+        );
+        ThrowingLockStreamWrapper::$lastOpened->failWithUnlockException = true;
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the lock to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'The lock failed.',
+                $exception->getMessage(),
+                'The locking error must be reported, not the cleanup error that followed it.',
+            );
+        }
+
+        self::assertSame('', ThrowingLockStreamWrapper::$lastOpened->written);
+    }
+
+    public function testExportClosesStreamWhenUnlockFails(): void
+    {
+        $target = new StreamTarget(
+            ThrowingUnlockStreamWrapper::uri(),
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the unlock to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The unlock failed.', $exception->getMessage());
+        }
+
+        self::assertSame("first\n", ThrowingUnlockStreamWrapper::$lastOpened->written);
+        self::assertTrue(
+            ThrowingUnlockStreamWrapper::$lastOpened->closed,
+            'The target must close the stream it opened even when the unlock fails.',
         );
     }
 
@@ -442,6 +507,208 @@ final class StreamTargetTest extends TestCase
             "first\nsecond\n",
             PartialWriteStreamWrapper::$lastOpened->written,
             'The bytes already written before the failed export must not be written again.',
+        );
+    }
+
+    /**
+     * PHP repeats the write of the remaining data within the same `fwrite()` call after a short write. When the
+     * stream throws on that repeat, `fwrite()` throws without reporting the bytes it accepted before, so the target
+     * continues from the offset known before the call and writes those bytes again. The repeat is the price of never
+     * skipping bytes, because the target cannot know where to continue from.
+     */
+    public function testExportRepeatsBytesWhenFwriteThrowsAfterShortWrite(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteExceptionAfterShortWrite = true;
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('The write failed.', $exception->getMessage());
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteExceptionAfterShortWrite = false;
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], true);
+
+        self::assertSame(
+            "firfirst\nsecond\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'fwrite() does not report the bytes it accepted before the throw, so the target cannot skip them.',
+        );
+    }
+
+    /**
+     * @testWith
+     * [false, false, "Unable to export the log because the stream accepted zero bytes."]
+     * [true, false, "Unable to export the log because of an error writing to the stream"]
+     * [false, true, "The write failed."]
+     */
+    public function testExportWritesPendingBytesOnFinalCallWithoutNewMessages(
+        bool $failWithWriteError,
+        bool $failWithWriteException,
+        string $expectedMessage,
+    ): void {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteError = $failWithWriteError;
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteException = $failWithWriteException;
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertStringStartsWith($expectedMessage, $exception->getMessage());
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([], true);
+
+        self::assertSame(
+            "first\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The final call must write the bytes left by the failed export even when there are no new messages.',
+        );
+    }
+
+    public function testExportThrowsAgainWhenFinalCallFailsToWritePendingBytes(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        // The stream still accepts nothing, so the final call fails again.
+        try {
+            $target->collect([], true);
+            self::fail('Expected the export to fail again.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame(
+            'fir',
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The final call must not write anything when the stream still accepts no bytes.',
+        );
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([], true);
+
+        self::assertSame(
+            "first\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The bytes left by the failed exports must stay pending until they are written.',
+        );
+    }
+
+    public function testExportDoesNotRetryPendingBytesOnNonFinalCallWithoutNewMessages(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([], false);
+
+        self::assertSame(
+            'fir',
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'A non-final call must not retry the bytes left by the failed export when there are no new messages.',
+        );
+
+        $target->collect([], true);
+
+        self::assertSame(
+            "first\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The bytes left by the failed export must be kept until the final call.',
+        );
+    }
+
+    /**
+     * @testWith
+     * [false, false, "Unable to export the log because the stream accepted zero bytes."]
+     * [true, false, "Unable to export the log because of an error writing to the stream"]
+     * [false, true, "The write failed."]
+     */
+    public function testExportWritesPendingBytesOnNonFinalCallWithNewMessages(
+        bool $failWithWriteError,
+        bool $failWithWriteException,
+        string $expectedMessage,
+    ): void {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteError = $failWithWriteError;
+        PartialWriteStreamWrapper::$lastOpened->failWithWriteException = $failWithWriteException;
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+            exportInterval: 1,
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], false);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertStringStartsWith($expectedMessage, $exception->getMessage());
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], false);
+
+        self::assertSame(
+            "first\nsecond\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The export triggered by the interval must write the bytes left by the failed export before new messages.',
         );
     }
 

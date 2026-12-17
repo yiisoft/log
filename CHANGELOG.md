@@ -8,8 +8,8 @@
   reopened by URI, such as `php://memory` (@vjik)
 - Bug #158: `StreamTarget` now writes the remaining part of the log when the stream accepts only a part of it in a
   single write, and throws an exception when the write cannot be completed, instead of silently dropping the rest.
-  After a failed export, the next one writes only the remaining bytes and calls the formatter only for the
-  messages that were not formatted yet (@vjik)
+  After a failed export, the next one, even the final export without new messages, writes only the remaining bytes
+  and calls the formatter only for the messages that were not formatted yet (@vjik)
 - Bug #158: `StreamTarget` no longer emits a PHP warning when the stream does not support locking (@vjik)
 - Bug #158: Restore the configured export interval after a target throws during export (@samdark)
 - Enh #158: `StreamTarget` attempts to flush buffered output before releasing the lock (@samdark)

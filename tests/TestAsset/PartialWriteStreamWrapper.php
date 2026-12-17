@@ -20,19 +20,25 @@ use const LOCK_UN;
 use const PHP_INT_MAX;
 
 /**
- * Emulates a stream that accepts only a part of the data passed to a single `fwrite()` call, so that `fwrite()`
- * returns a short count instead of the number of bytes in the whole payload.
+ * Emulates a stream that accepts only a part of the data passed to it, so that a single `fwrite()` call returns
+ * a short count instead of the number of bytes in the whole payload.
  *
- * The stream accepts at most the given number of bytes per `fwrite()` call and stops accepting data when the
+ * The stream accepts at most the given number of bytes per `stream_write()` call and stops accepting data when the
  * given total capacity is exhausted. The accepted data is accumulated in {@see PartialWriteStreamWrapper::$written}
  * of the {@see PartialWriteStreamWrapper::$lastOpened} wrapper instance. The capacity can be restored with
- * {@see PartialWriteStreamWrapper::refill()}, which emulates a stream that becomes writable again. By default,
- * the stream reports accepting zero bytes when the capacity is exhausted; with
- * {@see PartialWriteStreamWrapper::$failWithWriteError} enabled, it reports a write error instead, so that
- * `fwrite()` returns `false`; with {@see PartialWriteStreamWrapper::$failWithWriteException} enabled, it throws
- * from `stream_write()` instead, so that `fwrite()` throws. With
- * {@see PartialWriteStreamWrapper::$failWithUnlockException} enabled, the stream throws from `stream_lock()` on
- * unlocking, so that `flock()` throws on unlock.
+ * {@see PartialWriteStreamWrapper::refill()}, which emulates a stream that becomes writable again.
+ *
+ * By default, the stream reports accepting zero bytes when the capacity is exhausted or right after a short write.
+ * The flags add the following failure modes:
+ *
+ * - {@see PartialWriteStreamWrapper::$failWithWriteError}: a write error, so that `fwrite()` returns `false`;
+ * - {@see PartialWriteStreamWrapper::$failWithWriteException}: an exception from `stream_write()`, so that
+ *   `fwrite()` throws;
+ * - {@see PartialWriteStreamWrapper::$failWithWriteExceptionAfterShortWrite}: an exception from `stream_write()`
+ *   on the write PHP repeats within the same `fwrite()` call after a short write, so that `fwrite()` throws
+ *   without reporting the bytes it accepted before the throw;
+ * - {@see PartialWriteStreamWrapper::$failWithUnlockException}: an exception from `stream_lock()` on unlocking,
+ *   so that `flock()` throws on unlock.
  */
 final class PartialWriteStreamWrapper
 {
@@ -64,6 +70,13 @@ final class PartialWriteStreamWrapper
      * is exhausted, so that `fwrite()` throws.
      */
     public bool $failWithWriteException = false;
+
+    /**
+     * @var bool Whether the stream throws from `stream_write()` on the write PHP repeats within the same
+     * `fwrite()` call after a short write, so that `fwrite()` throws without reporting the bytes it accepted
+     * before the throw.
+     */
+    public bool $failWithWriteExceptionAfterShortWrite = false;
 
     /**
      * @var bool Whether the stream throws from `stream_lock()` on unlocking instead of unlocking it, so that
@@ -137,6 +150,10 @@ final class PartialWriteStreamWrapper
         if ($this->lastWriteWasShort) {
             // PHP repeats the write of the remaining data within the same `fwrite()` call after a short write.
             $this->lastWriteWasShort = false;
+            if ($this->failWithWriteExceptionAfterShortWrite) {
+                throw new RuntimeException('The write failed.');
+            }
+
             return 0;
         }
 

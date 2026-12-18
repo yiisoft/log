@@ -178,10 +178,26 @@ and `php://output` cannot be locked, and a stream resource shared between proces
 inherited by forked workers, is not protected even when `flock()` succeeds. Such a resource must have a single
 writer.
 
-When an export fails after the messages are formatted, the target throws an exception and keeps the bytes that
-were not written, so the next export writes them before the new messages and does not format the written messages
-again. The final export writes them even when there are no new messages. When formatting itself fails, the messages
-stay buffered, and the next export retries them.
+When an export fails after the messages are formatted, the target throws an exception and keeps the bytes that the
+stream did not confirm as written, so the next export writes them before the new messages and does not format the
+written messages again. The final export writes them even when there are no new messages. When formatting itself
+fails, the messages stay buffered, and the next export retries them.
+
+The next export happens only when `collect()` is called on the target again. `Logger` catches the exception,
+disables the target, and sends the error to the other targets as a warning, so the bytes are not retried until the
+target is enabled again:
+
+```php
+$target->enable();
+$logger->flush(true);
+```
+
+The messages logged while the target is disabled are not collected by it. Instead of enabling the target, call
+`$target->collect([], true)` directly to write these bytes.
+
+When `fwrite()` throws, PHP reports no byte count for that call, so the target does not know how many bytes the
+stream accepted before the throw. The next export may write these bytes again: the target prefers repeating bytes
+to skipping them.
 
 ### Context providers
 

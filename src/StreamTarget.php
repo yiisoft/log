@@ -132,6 +132,11 @@ final class StreamTarget extends Target
             $this->exportError = $e;
         }
         try {
+            fflush($stream);
+        } catch (Throwable $e) {
+            $this->exportError ??= $e;
+        }
+        try {
             $this->closeStream($stream);
         } catch (Throwable $e) {
             $this->exportError ??= $e;
@@ -139,13 +144,13 @@ final class StreamTarget extends Target
     }
 
     /**
-     * Writes the payload to the stream and flushes it. When the stream does not accept the whole payload, the
-     * bytes that were not written are kept as the pending payload for the next export.
+     * Writes the payload to the stream. When the stream does not accept the whole payload, the bytes that were not
+     * written are kept as the pending payload for the next export.
      *
      * @param resource $stream The stream to write to.
      * @param string $payload The bytes to write.
      *
-     * @throws Throwable When the stream does not accept the whole payload or flushing fails.
+     * @throws Throwable When the stream does not accept the whole payload.
      */
     private function write($stream, string $payload): void
     {
@@ -175,9 +180,6 @@ final class StreamTarget extends Target
         }
 
         $this->pendingPayload = '';
-
-        // Flushing is best-effort because user-space wrappers can flush without returning a value.
-        fflush($stream);
     }
 
     /**

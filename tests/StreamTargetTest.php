@@ -8,8 +8,10 @@ use PHPUnit\Framework\TestCase;
 use InvalidArgumentException;
 use Psr\Log\LogLevel;
 use RuntimeException;
+use Yiisoft\Log\Logger;
 use Yiisoft\Log\Message;
 use Yiisoft\Log\StreamTarget;
+use Yiisoft\Log\Tests\TestAsset\BufferedStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\PartialWriteStreamWrapper;
 use Yiisoft\Log\Tests\TestAsset\StreamWrapperWithoutLock;
 use Yiisoft\Log\Tests\TestAsset\ThrowingFlushStreamWrapper;
@@ -673,6 +675,76 @@ final class StreamTargetTest extends TestCase
     }
 
     /**
+     * The logger disables a target that throws and does not call it again until the target is enabled, so the bytes
+     * left by the failed export stay unwritten that long.
+     */
+    public function testLoggerDoesNotRetryPendingBytesUntilTargetIsEnabledAgain(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+            exportInterval: 1,
+        );
+        $logger = new Logger([$target]);
+
+        $logger->info('first');
+        $logger->flush();
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+        self::assertFalse($target->isEnabled(), 'The logger must disable the target after the failed export.');
+
+        // The stream accepts data again, but the logger does not call the disabled target.
+        PartialWriteStreamWrapper::$lastOpened->refill();
+        $logger->flush(true);
+
+        self::assertSame(
+            'fir',
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The logger must not retry the bytes left by the failed export while the target is disabled.',
+        );
+
+        $target->enable();
+        $logger->flush(true);
+
+        self::assertSame(
+            "first\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The logger must write the bytes left by the failed export after the target is enabled again.',
+        );
+    }
+
+    /**
+     * The alternative to enabling the target: a direct call to the target does not depend on the target being
+     * enabled, because only the logger checks it.
+     */
+    public function testExportWritesPendingBytesOnFinalCallOfTargetDisabledByLogger(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+            exportInterval: 1,
+        );
+        $logger = new Logger([$target]);
+
+        $logger->info('first');
+        $logger->flush();
+
+        self::assertFalse($target->isEnabled(), 'The logger must disable the target after the failed export.');
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        $target->collect([], true);
+
+        self::assertSame(
+            "first\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'A direct final call must write the bytes left by the failed export while the target is disabled.',
+        );
+    }
+
+    /**
      * @testWith
      * [false, false, "Unable to export the log because the stream accepted zero bytes."]
      * [true, false, "Unable to export the log because of an error writing to the stream"]
@@ -858,6 +930,77 @@ final class StreamTargetTest extends TestCase
         }
 
         self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+    }
+
+    /**
+     * @testWith
+     * [true]
+     * [false]
+     */
+    public function testExportFlushesBeforeUnlockWhenWriteFails(bool $targetOpensStream): void
+    {
+        $stream = $targetOpensStream ? BufferedStreamWrapper::uri() : BufferedStreamWrapper::open(capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], true);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        $wrapper = BufferedStreamWrapper::$lastOpened;
+        self::assertSame(
+            'fir',
+            $wrapper->flushed,
+            'The data the stream accepted before the write failed must be flushed.',
+        );
+        self::assertSame(
+            'fir',
+            $wrapper->flushedWhenUnlocked,
+            'The data the stream accepted before the write failed must be flushed before the stream is unlocked.',
+        );
+    }
+
+    public function testExportReportsWriteErrorWhenFlushFailsToo(): void
+    {
+        $target = new StreamTarget(
+            BufferedStreamWrapper::open(capacity: 3),
+            format: static fn(Message $message) => $message->message(),
+        );
+        BufferedStreamWrapper::$lastOpened->failWithFlushException = true;
+
+        try {
+            try {
+                $target->collect([new Message(LogLevel::INFO, 'first')], true);
+                self::fail('Expected the export to fail.');
+            } catch (RuntimeException $exception) {
+                self::assertSame(
+                    'Unable to export the log because the stream accepted zero bytes.',
+                    $exception->getMessage(),
+                    'The write error must be reported, not the flush error that followed it.',
+                );
+            }
+
+            self::assertSame(
+                1,
+                BufferedStreamWrapper::$lastOpened->flushAttempts,
+                'The target must try to flush the data the stream accepted before the write failed.',
+            );
+            self::assertSame(
+                'fir',
+                BufferedStreamWrapper::$lastOpened->buffered,
+                'The data the stream accepted must stay in its buffer because the flush failed.',
+            );
+        } finally {
+            BufferedStreamWrapper::$lastOpened->failWithFlushException = false;
+        }
     }
 
     public function testSetLevelsViaConstructor(): void

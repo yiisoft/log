@@ -6,19 +6,21 @@ namespace Yiisoft\Log;
 
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 use Psr\Log\LogLevel;
 
 use function error_get_last;
 use function fclose;
+use function fflush;
 use function flock;
 use function fopen;
 use function fwrite;
 use function get_resource_type;
 use function is_resource;
-use function sprintf;
-use function stream_get_meta_data;
-
 use function is_string;
+use function sprintf;
+use function strlen;
+use function substr;
 
 use const LOCK_EX;
 use const LOCK_UN;
@@ -29,7 +31,23 @@ use const LOCK_UN;
 final class StreamTarget extends Target
 {
     /**
-     * @param resource|string $stream A string stream identifier or a stream resource.
+     * @var string The bytes of the formatted messages that a failed export has not written to the stream yet.
+     * The next export writes them as is, so the bytes sent to the stream do not depend on what the format
+     * callable returns for the messages they were formatted from.
+     */
+    private string $pendingPayload = '';
+
+    /**
+     * @var Throwable|null The error of the export that failed after the messages were formatted. Such an export
+     * takes the messages from the buffer, because they are either written to the stream or kept as the bytes of
+     * {@see StreamTarget::$pendingPayload}, so {@see StreamTarget::collect()} throws the error afterwards.
+     */
+    private ?Throwable $exportError = null;
+
+    /**
+     * @param resource|string $stream A string stream identifier or a stream resource. The identifier is reopened
+     * on every export, while the resource is left open and is reused for every export. A resource shared between
+     * processes must have a single writer.
      * @param string[] $levels The {@see LogLevel log message levels} that this target is interested in.
      * @param string[] $categories The log message categories that this target is interested in.
      * @param string[] $exceptCategories The log message categories that this target is NOT interested in.
@@ -53,23 +71,134 @@ final class StreamTarget extends Target
         parent::__construct($levels, $categories, $exceptCategories, $format, $prefix, $timestampFormat, $exportInterval, $enabled);
     }
 
+    /**
+     * Throws the error of the export that failed after the messages were formatted. By that time the messages are
+     * already taken from the buffer: the bytes that were not written are written by the next export, and the final
+     * call writes them even when there are no messages to export.
+     *
+     * @inheritdoc
+     */
+    public function collect(array $messages, bool $final): void
+    {
+        parent::collect($messages, $final);
+
+        if ($final && $this->exportError === null && $this->pendingPayload !== '') {
+            // The parent did not export because there were no messages, but the previous export left bytes unwritten.
+            $this->exportMessages();
+        }
+
+        $exportError = $this->exportError;
+        $this->exportError = null;
+
+        if ($exportError !== null) {
+            throw $exportError;
+        }
+    }
+
     protected function export(): void
     {
         $stream = $this->createStream();
-        flock($stream, LOCK_EX);
 
-        if (fwrite($stream, $this->formatMessages("\n")) === false) {
-            flock($stream, LOCK_UN);
-            fclose($stream);
-            throw new RuntimeException(sprintf(
-                'Unable to export the log because of an error writing to the stream: %s',
-                error_get_last()['message'] ?? '',
-            ));
+        // Locking is best-effort: `flock()` returns `false` for streams that do not support locking and emits
+        // a warning for user-space stream wrappers without `stream_lock()`, so the warning is suppressed.
+        try {
+            @flock($stream, LOCK_EX);
+        } catch (Throwable $e) {
+            try {
+                $this->closeStream($stream);
+            } catch (Throwable) {
+                // The locking error is reported instead of the cleanup one.
+            }
+
+            throw $e;
         }
 
-        $this->stream = stream_get_meta_data($stream)['uri'];
-        flock($stream, LOCK_UN);
-        fclose($stream);
+        try {
+            $payload = $this->pendingPayload . $this->formatMessages("\n");
+        } catch (Throwable $e) {
+            try {
+                $this->closeStream($stream);
+            } catch (Throwable) {
+                // The formatting error is reported instead of the cleanup one.
+            }
+
+            throw $e;
+        }
+
+        $this->exportError = null;
+        try {
+            $this->write($stream, $payload);
+        } catch (Throwable $e) {
+            $this->exportError = $e;
+        }
+        try {
+            fflush($stream);
+        } catch (Throwable $e) {
+            $this->exportError ??= $e;
+        }
+        try {
+            $this->closeStream($stream);
+        } catch (Throwable $e) {
+            $this->exportError ??= $e;
+        }
+    }
+
+    /**
+     * Writes the payload to the stream. When the stream does not accept the whole payload, the bytes that were not
+     * written are kept as the pending payload for the next export.
+     *
+     * @param resource $stream The stream to write to.
+     * @param string $payload The bytes to write.
+     *
+     * @throws Throwable When the stream does not accept the whole payload.
+     */
+    private function write($stream, string $payload): void
+    {
+        $length = strlen($payload);
+        $offset = 0;
+        while ($offset < $length) {
+            try {
+                $written = fwrite($stream, $offset === 0 ? $payload : substr($payload, $offset, 8192));
+            } catch (Throwable $e) {
+                $this->pendingPayload = substr($payload, $offset);
+                throw $e;
+            }
+
+            if ($written === 0) {
+                $this->pendingPayload = substr($payload, $offset);
+                throw new RuntimeException('Unable to export the log because the stream accepted zero bytes.');
+            }
+            if ($written === false) {
+                $this->pendingPayload = substr($payload, $offset);
+                throw new RuntimeException(sprintf(
+                    'Unable to export the log because of an error writing to the stream: %s',
+                    error_get_last()['message'] ?? '',
+                ));
+            }
+
+            $offset += $written;
+        }
+
+        $this->pendingPayload = '';
+    }
+
+    /**
+     * Unlocks the stream and closes it when the target opened the stream itself.
+     *
+     * @param resource $stream The stream to close.
+     */
+    private function closeStream($stream): void
+    {
+        try {
+            // Locking is best-effort: `flock()` returns `false` for streams that do not support locking and emits
+            // a warning for user-space stream wrappers without `stream_lock()`, so the warning is suppressed.
+            @flock($stream, LOCK_UN);
+        } finally {
+            // Close only the stream opened by the target itself.
+            if (is_string($this->stream)) {
+                fclose($stream);
+            }
+        }
     }
 
     /**

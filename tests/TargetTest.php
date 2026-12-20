@@ -13,6 +13,7 @@ use stdClass;
 use Yiisoft\Log\Logger;
 use Yiisoft\Log\Message;
 use Yiisoft\Log\Tests\TestAsset\DummyTarget;
+use Yiisoft\Log\Target;
 
 use function array_map;
 use function array_merge;
@@ -362,6 +363,40 @@ final class TargetTest extends TestCase
         $target->collect([new Message(LogLevel::INFO, 'message', ['category' => 'app'])], false);
 
         $this->assertSame(1, $target->getExportCount());
+    }
+
+    public function testExportIntervalIsRestoredAfterExportThrows(): void
+    {
+        $target = new class (exportInterval: 1) extends Target {
+            /**
+             * @var int[] The number of the buffered messages at every export.
+             */
+            public array $exportedMessageCounts = [];
+
+            protected function export(): void
+            {
+                $this->exportedMessageCounts[] = count($this->getMessages());
+
+                if (count($this->exportedMessageCounts) === 1) {
+                    throw new RuntimeException('Export failed.');
+                }
+            }
+        };
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], false);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('Export failed.', $exception->getMessage());
+        }
+
+        $target->collect([new Message(LogLevel::INFO, 'second')], false);
+
+        self::assertSame(
+            [1, 2],
+            $target->exportedMessageCounts,
+            'The interval must trigger the export again after the failure, together with the message kept in the buffer.',
+        );
     }
 
     public function testFormatViaConstructor(): void

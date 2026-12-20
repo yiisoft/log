@@ -115,11 +115,7 @@ abstract class Target
         $count = count($this->messages);
 
         if ($count > 0 && ($final || ($this->exportInterval > 0 && $count >= $this->exportInterval))) {
-            // set exportInterval to 0 to avoid triggering export again while exporting
-            $oldExportInterval = $this->exportInterval;
-            $this->exportInterval = 0;
-            $this->export();
-            $this->exportInterval = $oldExportInterval;
+            $this->exportMessages();
             $this->messages = [];
         }
     }
@@ -345,6 +341,22 @@ abstract class Target
      * Child classes must implement this method.
      */
     abstract protected function export(): void;
+
+    /**
+     * Exports the collected messages, preventing a nested export triggered by the export interval while the export
+     * is running.
+     */
+    final protected function exportMessages(): void
+    {
+        // set exportInterval to 0 to avoid triggering export again while exporting
+        $oldExportInterval = $this->exportInterval;
+        $this->exportInterval = 0;
+        try {
+            $this->export();
+        } finally {
+            $this->exportInterval = $oldExportInterval;
+        }
+    }
 
     /**
      * Gets a list of log messages that are retrieved from the logger so far by this log target.

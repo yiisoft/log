@@ -84,7 +84,7 @@ final class StreamTarget extends Target
 
         if ($final && $this->exportError === null && $this->pendingPayload !== '') {
             // The parent did not export because there were no messages, but the previous export left bytes unwritten.
-            $this->export();
+            $this->exportMessages();
         }
 
         $exportError = $this->exportError;

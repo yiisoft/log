@@ -37,7 +37,6 @@ use function uniqid;
 use function unlink;
 
 use const DIRECTORY_SEPARATOR;
-use const PHP_INT_MAX;
 use const PHP_OS_FAMILY;
 use const STREAM_FILTER_WRITE;
 use const STREAM_IPPROTO_IP;
@@ -223,7 +222,7 @@ final class StreamTargetTest extends TestCase
     {
         $formattingFails = true;
         $target = new StreamTarget(
-            PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX),
+            PartialWriteStreamWrapper::open(),
             format: static function (Message $message) use (&$formattingFails): string {
                 if ($formattingFails) {
                     throw new RuntimeException('Formatting failed.');
@@ -420,7 +419,7 @@ final class StreamTargetTest extends TestCase
 
     public function testExportWritesOnlyRemainingBytesAfterPartialWriteFailure(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -451,7 +450,7 @@ final class StreamTargetTest extends TestCase
 
     public function testExportWritesOnlyRemainingBytesAfterWriteError(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -484,7 +483,7 @@ final class StreamTargetTest extends TestCase
 
     public function testExportWritesOnlyRemainingBytesAfterWriteException(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -520,7 +519,7 @@ final class StreamTargetTest extends TestCase
      */
     public function testExportRepeatsBytesWhenFwriteThrowsAfterShortWrite(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         PartialWriteStreamWrapper::$lastOpened->failWithWriteExceptionAfterShortWrite = true;
         $target = new StreamTarget(
             $stream,
@@ -559,7 +558,7 @@ final class StreamTargetTest extends TestCase
         bool $failWithWriteException,
         string $expectedMessage,
     ): void {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         PartialWriteStreamWrapper::$lastOpened->failWithWriteError = $failWithWriteError;
         PartialWriteStreamWrapper::$lastOpened->failWithWriteException = $failWithWriteException;
         $target = new StreamTarget(
@@ -587,9 +586,60 @@ final class StreamTargetTest extends TestCase
         );
     }
 
+    public function testExportDoesNotTriggerNestedExportWhenMessageIsLoggedDuringRetryOnFinalCall(): void
+    {
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
+        $target = new StreamTarget(
+            $stream,
+            format: static fn(Message $message) => $message->message(),
+            exportInterval: 1,
+        );
+
+        try {
+            $target->collect([new Message(LogLevel::INFO, 'first')], false);
+            self::fail('Expected the export to fail.');
+        } catch (RuntimeException $exception) {
+            self::assertSame(
+                'Unable to export the log because the stream accepted zero bytes.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame('fir', PartialWriteStreamWrapper::$lastOpened->written);
+
+        PartialWriteStreamWrapper::$lastOpened->refill();
+
+        // The stream logs a message to the target once, while the retry writes the bytes left by the failed export.
+        $logged = false;
+        PartialWriteStreamWrapper::$lastOpened->beforeWrite = static function () use ($target, &$logged): void {
+            if ($logged) {
+                return;
+            }
+
+            $logged = true;
+            $target->collect([new Message(LogLevel::INFO, 'nested')], false);
+        };
+
+        $target->collect([], true);
+
+        self::assertSame(
+            "first\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The retry must write the bytes left by the failed export without exporting the message logged during it.',
+        );
+
+        $target->collect([], true);
+
+        self::assertSame(
+            "first\nnested\n",
+            PartialWriteStreamWrapper::$lastOpened->written,
+            'The message logged during the retry must stay buffered until the next export.',
+        );
+    }
+
     public function testExportThrowsAgainWhenFinalCallFailsToWritePendingBytes(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -637,7 +687,7 @@ final class StreamTargetTest extends TestCase
 
     public function testExportDoesNotRetryPendingBytesOnNonFinalCallWithoutNewMessages(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -680,7 +730,7 @@ final class StreamTargetTest extends TestCase
      */
     public function testLoggerDoesNotRetryPendingBytesUntilTargetIsEnabledAgain(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -720,7 +770,7 @@ final class StreamTargetTest extends TestCase
      */
     public function testExportWritesPendingBytesOnFinalCallOfTargetDisabledByLogger(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $target = new StreamTarget(
             $stream,
             format: static fn(Message $message) => $message->message(),
@@ -755,7 +805,7 @@ final class StreamTargetTest extends TestCase
         bool $failWithWriteException,
         string $expectedMessage,
     ): void {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         PartialWriteStreamWrapper::$lastOpened->failWithWriteError = $failWithWriteError;
         PartialWriteStreamWrapper::$lastOpened->failWithWriteException = $failWithWriteException;
         $target = new StreamTarget(
@@ -786,7 +836,7 @@ final class StreamTargetTest extends TestCase
 
     public function testExportUsesTheFirstFormattingAfterPartialWriteFailure(): void
     {
-        $stream = PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3);
+        $stream = PartialWriteStreamWrapper::open(capacity: 3);
         $formatCounts = [];
         $target = new StreamTarget(
             $stream,
@@ -913,7 +963,7 @@ final class StreamTargetTest extends TestCase
     public function testExportReportsWriteErrorWhenCleanupFailsToo(): void
     {
         $target = new StreamTarget(
-            PartialWriteStreamWrapper::open(maxBytesPerWrite: PHP_INT_MAX, capacity: 3),
+            PartialWriteStreamWrapper::open(capacity: 3),
             format: static fn(Message $message) => $message->message(),
         );
         PartialWriteStreamWrapper::$lastOpened->failWithUnlockException = true;

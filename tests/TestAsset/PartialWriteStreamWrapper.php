@@ -39,6 +39,9 @@ use const PHP_INT_MAX;
  *   without reporting the bytes it accepted before the throw;
  * - {@see PartialWriteStreamWrapper::$failWithUnlockException}: an exception from `stream_lock()` on unlocking,
  *   so that `flock()` throws on unlock.
+ *
+ * When {@see PartialWriteStreamWrapper::$beforeWrite} is set, the stream calls it at the start of every
+ * `stream_write()` call, for example to emulate a stream wrapper that logs a message while it is written to.
  */
 final class PartialWriteStreamWrapper
 {
@@ -85,6 +88,12 @@ final class PartialWriteStreamWrapper
     public bool $failWithUnlockException = false;
 
     /**
+     * @var callable|null Called at the start of every `stream_write()` call, before the stream accepts or rejects
+     * the data.
+     */
+    public $beforeWrite;
+
+    /**
      * @var bool Whether the stream was closed.
      */
     public bool $closed = false;
@@ -111,7 +120,7 @@ final class PartialWriteStreamWrapper
      *
      * @return resource The opened stream.
      */
-    public static function open(int $maxBytesPerWrite, int $capacity = PHP_INT_MAX)
+    public static function open(int $maxBytesPerWrite = PHP_INT_MAX, int $capacity = PHP_INT_MAX)
     {
         self::$lastOpened = null;
 
@@ -147,6 +156,10 @@ final class PartialWriteStreamWrapper
      */
     public function stream_write(string $data): int
     {
+        if ($this->beforeWrite !== null) {
+            ($this->beforeWrite)();
+        }
+
         if ($this->lastWriteWasShort) {
             // PHP repeats the write of the remaining data within the same `fwrite()` call after a short write.
             $this->lastWriteWasShort = false;
